@@ -172,20 +172,32 @@ def _validate_report(rep: Dict[str, Any], dispatch_id: str) -> None:
         raise GovError(EXIT_BAD_INPUT, "report summary must be <=500 bytes with no code fences")
 
 
-def _state_path(run_dir: pathlib.Path) -> pathlib.Path:
-    return run_dir / "state.json"
+def _append_note(state: Dict[str, Any], kind: str, text: str) -> None:
+    state["notes"] = (list(state.get("notes") or []) + [{"kind": kind, "text": text}])[-20:]
 
 
-def _events_path(run_dir: pathlib.Path) -> pathlib.Path:
-    return run_dir / "events.jsonl"
+def _apply_report(state: Dict[str, Any], att: Dict[str, Any], rep: Dict[str, Any]) -> str:
+    outcome = rep["outcome"]
+    att["state"], att["report"], att["verified_epoch"] = outcome, rep, int(state["epoch"])
+    if outcome == "done":
+        state["tasks"][att["task"]]["state"] = "done"
+    return outcome
 
 
-def _lock_path(run_dir: pathlib.Path) -> pathlib.Path:
-    return run_dir / "lock"
+def _must_reconcile(state: Dict[str, Any]) -> List[str]:
+    epoch = int(state["epoch"])
+    return sorted(did for did, a in _live_attempts(state).items() if int(a.get("verified_epoch", 0)) < epoch)
+
+
+def _require_attempt(state: Dict[str, Any], ev: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+    did = str(ev.get("dispatch_id") or "")
+    if did not in state["attempts"]:
+        raise GovError(EXIT_BAD_INPUT, f"unknown dispatch_id: {did}")
+    return (did, state["attempts"][did])
 
 
 def _load_state(run_dir: pathlib.Path) -> Dict[str, Any]:
-    sp = _state_path(run_dir)
+    sp = run_dir / "state.json"
     if not sp.is_file():
         raise GovError(EXIT_CORRUPT, "missing state.json")
     try:
@@ -201,13 +213,21 @@ def _save_state(run_dir: pathlib.Path, state: Dict[str, Any], event_entry: Dict[
     payload = json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     if len(payload) > MAX_STATE_BYTES:
         raise GovError(EXIT_GUARD, f"state.json exceeds {MAX_STATE_BYTES} bytes")
-    atomic_write_bytes(str(_state_path(run_dir)), payload + b"\n", mode=0o600)
+    atomic_write_bytes(str(run_dir / "state.json"), payload + b"\n", mode=0o600)
     ev_line = (json.dumps(event_entry, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
-    ep = _events_path(run_dir)
-    with open(ep, "ab") as f:
+    with open(run_dir / "events.jsonl", "ab") as f:
         f.write(ev_line)
         f.flush()
         os.fsync(f.fileno())
+
+
+def _commit_state(
+    run_dir: pathlib.Path, state: Dict[str, Any], now: int, verb: str, **last_extra: Any
+) -> None:
+    state["rev"] = int(state["rev"]) + 1
+    state["updated_at"] = now
+    state["last"] = {"rev": state["rev"], "epoch": state["epoch"], "at": now, "verb": verb, **last_extra}
+    _save_state(run_dir, state, state["last"])
 
 
 def _check_fence(state: Dict[str, Any], fence: str) -> None:
@@ -229,18 +249,13 @@ def gov_decide(facts: Dict[str, Any]) -> Dict[str, Any]:
     reasons: List[str] = []
     if user_req:
         wanted, reasons = "dedicated", ["USER_REQUESTED"]
-    elif tasks <= 1:
-        wanted, reasons = "direct", ["MICRO"]
-    elif tasks == 2 and wall_min <= 15.0:
-        wanted, reasons = "direct", ["MICRO"]
-    elif tasks <= FANOUT_CAP and writers == 0 and max_task_min <= 5.0:
+    elif tasks <= 1 or (tasks == 2 and wall_min <= 15.0) or (
+        tasks <= FANOUT_CAP and writers == 0 and max_task_min <= 5.0
+    ):
         wanted, reasons = "direct", ["MICRO"]
     elif wall_min > 15.0 and (tasks >= 3 or steered_pools >= 2):
         wanted = "dedicated"
-        if steered_pools >= 2:
-            reasons.append("MULTI_POOL_STEERING")
-        if tasks >= 3:
-            reasons.append("PARALLEL_GE_3")
+        reasons = ([r for r, c in (("MULTI_POOL_STEERING", steered_pools >= 2), ("PARALLEL_GE_3", tasks >= 3)) if c])
     elif wall_min > 30.0 and tasks >= 2:
         wanted, reasons = "dedicated", ["LONG_PARALLEL"]
     else:
@@ -363,8 +378,7 @@ def _apply_one_event(
         kind = str(ev.get("kind") or "next")
         if kind not in ("next", "decision", "risk", "drift"):
             raise GovError(EXIT_BAD_INPUT, "invalid note kind")
-        text = str(ev.get("text") or "").strip()[:300]
-        state["notes"] = (list(state.get("notes") or []) + [{"kind": kind, "text": text}])[-20:]
+        _append_note(state, kind, str(ev.get("text") or "").strip()[:300])
         return {"type": "note", "kind": kind}
 
     if etype == "task":
@@ -428,8 +442,7 @@ def _apply_one_event(
                 raise GovError(EXIT_GUARD, f"DEP_NOT_DONE:{dep}")
         # Must reconcile all prior-epoch live attempts before any new dispatch
         epoch = int(state["epoch"])
-        unrec = [did for did, a in _live_attempts(state).items() if int(a.get("verified_epoch", 0)) < epoch]
-        if unrec:
+        if _must_reconcile(state):
             raise GovError(EXIT_GUARD, "RECONCILE_FIRST")
         # Stale slots guard (>900s)
         if now - int(state.get("limits_at", now)) > 900:
@@ -462,10 +475,8 @@ def _apply_one_event(
             if a["state"] in ACTIVE_ATTEMPT_STATES or a["state"] == "blocked"
         ]
         for ht in held_tasks:
-            for wa in t["writes"]:
-                for wb in state["tasks"][ht]["writes"]:
-                    if writes_collide(wa, wb):
-                        raise GovError(EXIT_GUARD, f"WRITE_COLLISION:{ht}")
+            if any(writes_collide(wa, wb) for wa in t["writes"] for wb in state["tasks"][ht]["writes"]):
+                raise GovError(EXIT_GUARD, f"WRITE_COLLISION:{ht}")
 
         state["attempts"][did] = {
             "task": tid,
@@ -481,48 +492,32 @@ def _apply_one_event(
         return {"type": "dispatch", "spawn": True, "duplicate": False, "dispatch_id": did}
 
     if etype == "ack":
-        did = str(ev.get("dispatch_id") or "")
-        if did not in state["attempts"]:
-            raise GovError(EXIT_BAD_INPUT, f"unknown dispatch_id: {did}")
-        att = state["attempts"][did]
+        did, att = _require_attempt(state, ev)
         if att["state"] in TERMINAL_ATTEMPT_STATES:
             raise GovError(EXIT_GUARD, f"ATTEMPT_TERMINAL:{att['state']}")
         res = str(ev.get("result") or "active")
-        if res == "unknown":
-            att["state"] = "dispatch_unknown"
-        elif res == "active":
-            att["state"] = "active"
-            att["handle"] = ev.get("handle")
-        else:
+        if res not in ("active", "unknown"):
             raise GovError(EXIT_BAD_INPUT, "ack result must be active|unknown")
+        att["state"] = "dispatch_unknown" if res == "unknown" else "active"
+        if res == "active":
+            att["handle"] = ev.get("handle")
         att["verified_epoch"] = int(state["epoch"])
         return {"type": "ack", "dispatch_id": did, "state": att["state"]}
 
     if etype == "report":
-        did = str(ev.get("dispatch_id") or "")
-        if did not in state["attempts"]:
-            raise GovError(EXIT_BAD_INPUT, f"unknown dispatch_id: {did}")
+        did, att = _require_attempt(state, ev)
         rep = ev.get("report")
         if not isinstance(rep, dict):
             raise GovError(EXIT_BAD_INPUT, "report object required")
         _validate_report(rep, did)
-        att = state["attempts"][did]
         if att["state"] in TERMINAL_ATTEMPT_STATES:
             if att["state"] == rep["outcome"]:
                 return {"type": "report", "dispatch_id": did, "outcome": att["state"], "duplicate": True}
             raise GovError(EXIT_GUARD, f"ATTEMPT_TERMINAL:{att['state']}")
-        att["state"] = rep["outcome"]
-        att["report"] = rep
-        att["verified_epoch"] = int(state["epoch"])
-        if rep["outcome"] == "done":
-            state["tasks"][att["task"]]["state"] = "done"
-        return {"type": "report", "dispatch_id": did, "outcome": rep["outcome"]}
+        return {"type": "report", "dispatch_id": did, "outcome": _apply_report(state, att, rep)}
 
     if etype == "reconcile":
-        did = str(ev.get("dispatch_id") or "")
-        if did not in state["attempts"]:
-            raise GovError(EXIT_BAD_INPUT, f"unknown dispatch_id: {did}")
-        att = state["attempts"][did]
+        did, att = _require_attempt(state, ev)
         if att["state"] in TERMINAL_ATTEMPT_STATES:
             return {"type": "reconcile", "dispatch_id": did, "resolution": "already_terminal"}
         t = state["tasks"][att["task"]]
@@ -530,54 +525,37 @@ def _apply_one_event(
         dirty = bool(ev.get("worktree_dirty", False))
         att_dir = rd / "attempts" / did
         rep_file, exit_file, void_file = att_dir / "report.json", att_dir / "exit", att_dir / "void"
-        if os.path.islink(rd / "attempts") or os.path.islink(att_dir) or os.path.islink(exit_file):
+        if any(os.path.islink(p) for p in (rd / "attempts", att_dir, exit_file)):
             raise GovError(EXIT_BAD_INPUT, "symlinked attempt path")
 
         # Priority 1: report.json always wins (O_NOFOLLOW + size cap)
         if os.path.lexists(rep_file):
             rep = _read_report_safe(rep_file)
             _validate_report(rep, did)
-            att["state"] = rep["outcome"]
-            att["report"] = rep
-            if rep["outcome"] == "done":
-                t["state"] = "done"
-            att["verified_epoch"] = int(state["epoch"])
+            _apply_report(state, att, rep)
             return {"type": "reconcile", "dispatch_id": did, "resolution": "report"}
 
         # Priority 2: recognize existing void tombstone or queue deferred write
-        if void_file.is_file() and not os.path.islink(void_file):
-            att["state"] = "failed"
-            att["verified_epoch"] = int(state["epoch"])
-            return {"type": "reconcile", "dispatch_id": did, "resolution": "void_tombstone"}
+        epoch = int(state["epoch"])
         claim = t.get("claim", "wrapper")
         can_void = not dirty and (claim == "wrapper" or (claim == "prompt" and obs in ("absent", "dead")))
-        if can_void and not os.path.lexists(att_dir):
-            pending_voids.append(att_dir)
-            att["state"] = "failed"
-            att["verified_epoch"] = int(state["epoch"])
+        if (void_file.is_file() and not os.path.islink(void_file)) or (can_void and not os.path.lexists(att_dir)):
+            if not (void_file.is_file() and not os.path.islink(void_file)):
+                pending_voids.append(att_dir)
+            att["state"], att["verified_epoch"] = "failed", epoch
             return {"type": "reconcile", "dispatch_id": did, "resolution": "void_tombstone"}
 
         # Priority 3: exit file or dead observation (dirty worktree stays blocked holding lock!)
         if exit_file.is_file() or obs == "dead":
-            att["state"] = "blocked" if dirty else "failed"
-            att["verified_epoch"] = int(state["epoch"])
-            return {
-                "type": "reconcile",
-                "dispatch_id": did,
-                "resolution": "dirty_blocked" if dirty else "lost_failed",
-            }
-
-        # Priority 4: alive observation restores active
-        if obs == "alive":
-            att["state"] = "active"
-            att["due"] = now + int(t["soft_s"])
-            att["verified_epoch"] = int(state["epoch"])
-            return {"type": "reconcile", "dispatch_id": did, "resolution": "alive"}
-
-        # Priority 5: remain dispatch_unknown and hold slot + write lock
-        att["state"] = "dispatch_unknown"
-        att["verified_epoch"] = int(state["epoch"])
-        return {"type": "reconcile", "dispatch_id": did, "resolution": "stay_unknown"}
+            att["state"], att["verified_epoch"] = ("blocked" if dirty else "failed"), epoch
+            res = "dirty_blocked" if dirty else "lost_failed"
+        elif obs == "alive":
+            att["state"], att["due"], att["verified_epoch"] = "active", now + int(t["soft_s"]), epoch
+            res = "alive"
+        else:
+            att["state"], att["verified_epoch"] = "dispatch_unknown", epoch
+            res = "stay_unknown"
+        return {"type": "reconcile", "dispatch_id": did, "resolution": res}
 
     if etype == "transition":
         to_st = str(ev.get("to") or "")
@@ -631,7 +609,7 @@ def gov_apply(
         raise GovError(EXIT_BAD_INPUT, f"events batch must have 1..{MAX_BATCH_EVENTS} items")
     rd = pathlib.Path(run_dir)
     now = int(now_ts if now_ts is not None else time.time())
-    with file_lock(str(_lock_path(rd))):
+    with file_lock(str(rd / "lock")):
         state = _load_state(rd)
         _check_fence(state, fence)
         # All-or-nothing: work on deep copy and defer void writes until batch validates
@@ -645,17 +623,8 @@ def gov_apply(
             except FileExistsError:
                 if not (att_dir / "void").is_file():
                     raise GovError(EXIT_GUARD, f"RECONCILE_RACE:{att_dir.name}")
-        draft["rev"] = int(state["rev"]) + 1
         draft["epoch_rev"] = int(state["epoch_rev"]) + 1
-        draft["updated_at"] = now
-        draft["last"] = {
-            "rev": draft["rev"],
-            "epoch": draft["epoch"],
-            "at": now,
-            "verb": "apply",
-            "events": results,
-        }
-        _save_state(rd, draft, draft["last"])
+        _commit_state(rd, draft, now, "apply", events=results)
         return {"rev": draft["rev"], "status": draft["status"], "results": results}
 
 
@@ -720,7 +689,7 @@ def gov_handoff(
     """Offer HANDOFF.md or accept CAS succession (epoch+1, rotates fence)."""
     rd = pathlib.Path(run_dir)
     now = int(now_ts if now_ts is not None else time.time())
-    with file_lock(str(_lock_path(rd))):
+    with file_lock(str(rd / "lock")):
         state = _load_state(rd)
         if accept_epoch is None:
             _check_fence(state, fence or "")
@@ -729,14 +698,10 @@ def gov_handoff(
             if state["status"] != "HANDOFF_PENDING":
                 if state["status"] == "PAUSED":
                     state["paused_from"] = state.get("resume_to")
-                state["resume_to"] = state["status"]
-                state["status"] = "HANDOFF_PENDING"
-            state["rev"] = int(state["rev"]) + 1
-            state["updated_at"] = now
-            state["last"] = {"rev": state["rev"], "epoch": state["epoch"], "at": now, "verb": "handoff_offer"}
+                state["resume_to"], state["status"] = state["status"], "HANDOFF_PENDING"
             md = render_handoff_md(state)
             atomic_write_bytes(str(rd / "HANDOFF.md"), md.encode("utf-8"), mode=0o644)
-            _save_state(rd, state, state["last"])
+            _commit_state(rd, state, now, "handoff_offer")
             return {"status": state["status"], "epoch": state["epoch"], "handoff_bytes": len(md.encode("utf-8"))}
 
         if int(state["epoch"]) != int(accept_epoch):
@@ -748,34 +713,18 @@ def gov_handoff(
 
         new_epoch = int(state["epoch"]) + 1
         new_fence = _make_fence(new_epoch)
-        state["epoch"] = new_epoch
-        state["epoch_rev"] = 0
-        state["holder"] = _hash_fence(new_fence)
+        state["epoch"], state["epoch_rev"], state["holder"] = new_epoch, 0, _hash_fence(new_fence)
         state["status"] = str(state.get("resume_to") or "INIT")
         state["resume_to"] = state.pop("paused_from", None) if state["status"] == "PAUSED" else None
         if takeover_reason:
-            state["notes"] = (
-                list(state.get("notes") or []) + [{"kind": "decision", "text": f"takeover:{takeover_reason[:120]}"}]
-            )[-20:]
-        state["rev"] = int(state["rev"]) + 1
-        state["updated_at"] = now
-        state["last"] = {
-            "rev": state["rev"],
-            "epoch": new_epoch,
-            "at": now,
-            "verb": "handoff_accept",
-            "takeover": bool(takeover_reason),
-        }
-        _save_state(rd, state, state["last"])
-        must_rec = sorted(
-            did for did, a in _live_attempts(state).items() if int(a.get("verified_epoch", 0)) < new_epoch
-        )
+            _append_note(state, "decision", f"takeover:{takeover_reason[:120]}")
+        _commit_state(rd, state, now, "handoff_accept", takeover=bool(takeover_reason))
         return {
             "run_id": state["run_id"],
             "epoch": new_epoch,
             "status": state["status"],
             "fence": new_fence,
-            "must_reconcile": must_rec,
+            "must_reconcile": _must_reconcile(state),
         }
 
 
@@ -799,9 +748,7 @@ def gov_status(
         if fence is not None:
             _check_fence(state, fence)
         wake: List[str] = []
-        must_rec = sorted(
-            did for did, a in _live_attempts(state).items() if int(a.get("verified_epoch", 0)) < int(state["epoch"])
-        )
+        must_rec = _must_reconcile(state)
         for did, a in state["attempts"].items():
             if a["state"] == "dispatch_unknown":
                 wake.append(f"unknown:{did}")

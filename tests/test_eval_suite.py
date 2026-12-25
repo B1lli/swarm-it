@@ -231,6 +231,14 @@ class TestLiveMini(unittest.TestCase):
         self.assertTrue(hm["has_paid_disclosure"])
         self.assertEqual(hm["questions_count"], 1)
         self.assertGreaterEqual(hm["jargon_hits"], 2)
+        hm_md = live_mini.extract_hard_metrics("| a | b |\n| --- | ---------- |\n| 1 | 2 |")
+        self.assertEqual(hm_md["jargon_hits"], 0)
+        self.assertEqual(live_mini.extract_hard_metrics("Use --mode speed.")["jargon_hits"], 1)
+
+    def test_capabilities_scan_includes_swarm_it_lib(self) -> None:
+        with SUTAdapter() as sut:
+            for cap in ("quota_regime", "complexity_discount", "exclusive_proof", "sla_tiers", "goal_alignment"):
+                self.assertIn(cap, sut.capabilities)
 
     def test_swap_judge_anchor_and_flip_enforcement(self) -> None:
         pa = {"verdicts": {"D8-02": {"X": "PASS", "Y": "FAIL", "quote_X": "verified ok", "quote_Y": ""}}}

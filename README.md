@@ -42,7 +42,18 @@ Verified locally on deterministic virtual scenarios (no cherry-picking, no hidde
 > `PYTHONDONTWRITEBYTECODE=1 python3 -B evals/run_eval.py sim` · `evals/run_eval.py meta` (**10/10** sabotage mutants killed).
 > Raw M01 speedup vs `naive_uncontrolled_parallel` is `0.70x` because that baseline ignores host CPU/disk safety floors (`EFFECT_FLOOR_BREACH` disclosure kept visible in the scorecard).
 
-### What's New in V3
+### Self-Ablation Proof (`v3.0.1` · `SKILL.md`: `9.8 KB → 3.2 KB → 1.76 KB`)
+
+Measured on `evals/live_mini/` (5 packs, `n=2`, zero-tool isolated runs):
+
+| Variant | Size | `LM05` Skill Input Tax | Total Cost (5 packs) | Key Finding |
+| :--- | ---: | ---: | ---: | :--- |
+| Legacy `SKILL.md` | `9.8 KB` | `+3,116 tok` | `$0.060` | Long checklist induced fake-pass claim on `LM01` |
+| `v3.0.0` Slim | `3.2 KB` | `+1,153 tok` (`-63%`) | `$0.042` | Eliminated long-prompt hallucination (`44/44`) |
+| `Ultra-Lean` (`B4`, `v3.0.1`: `1.76 KB`) | `1.55 KB` | **`+501 tok` (`-84%`)** | **`$0.035`** | **`-39%` cheaper than no Skill** (`-82%` shipped size vs `9.8 KB`) |
+| No Skill (bare run) | `0 B` | `+0 tok` | `$0.057` | **`2.5x` redundant thinking tokens** (`8,938` vs `3,584`); R1 `19/22` |
+
+### What's New in V3 (`v3.0.1`)
 
 - **2D orthogonal `(compute, disk)` host probes**: disk-hot never masquerades as CPU-hot (`capacity`, `doctor`).
 - **Unified Purpose × Multi-Dimensional Resource kernel**: `deadline_sprint`, `expiring_harvest`, **`attention_first`** (plain-human mode protecting human attention/patience), `budget_strict`, `specialty_conserve` (`pre_spend_rehearsal` before burning scarce video/specialty tokens), and `auto`. Try [`examples/sample_multimodal_tasks.json`](examples/sample_multimodal_tasks.json)!

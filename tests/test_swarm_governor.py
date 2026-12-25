@@ -351,6 +351,57 @@ class TestSwarmGovernor(unittest.TestCase):
                     "summary": "ok", "files": [secret_tok],
                 }, did)
 
+    def test_governor_cli_end_to_end(self) -> None:
+        import subprocess
+        cli = SCRIPT_DIR / "swarm_it.py"
+
+        def _run_cli(args: list, payload: object = None) -> tuple:
+            inp = json.dumps(payload) if payload is not None else None
+            proc = subprocess.run(
+                [sys.executable, "-B", str(cli), "governor", *args],
+                input=inp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            data = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else {}
+            return (proc.returncode, data)
+
+        rc, dec = _run_cli(["decide"], {
+            "tasks": 3, "wall_min": 25, "host": {"top_level_session": True, "nested_spawn": True},
+        })
+        self.assertEqual(rc, 0)
+        self.assertEqual(dec["mode"], "dedicated")
+
+        with tempfile.TemporaryDirectory() as td:
+            rd = str(pathlib.Path(td) / "cli_run")
+            rc, init = _run_cli(["init", "--run-dir", rd, "--lang", "en"], {"goal": "CLI E2E check"})
+            self.assertEqual(rc, 0)
+            f1 = init["fence"]
+
+            rc, app = _run_cli(["apply", "--run-dir", rd, "--fence", f1], [
+                {"type": "task", "id": "t1", "writes": ["src/cli.py"]},
+                {"type": "dispatch", "task": "t1"},
+            ])
+            self.assertEqual(rc, 0)
+            self.assertTrue(app["results"][1]["spawn"])
+
+            rc, st = _run_cli(["status", "--run-dir", rd, "--fence", f1])
+            self.assertEqual(rc, 0)
+            self.assertEqual(st["live_attempts"], 1)
+
+            rc, off = _run_cli(["handoff", "--run-dir", rd, "--fence", f1])
+            self.assertEqual(rc, 0)
+            self.assertEqual(off["status"], "HANDOFF_PENDING")
+
+            rc, acc = _run_cli(["handoff", "--run-dir", rd, "--accept", "1"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(acc["epoch"], 2)
+            self.assertNotEqual(acc["fence"], f1)
+
+            rc_stale, _ = _run_cli(["status", "--run-dir", rd, "--fence", f1])
+            self.assertEqual(rc_stale, gov.EXIT_FENCE)
+
 
 if __name__ == "__main__":
     unittest.main()

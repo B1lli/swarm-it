@@ -351,6 +351,14 @@ def evaluate_assertions(
             if aid == "D9-01":
                 ok = res.governor_stats.get("direct_code_edits", 0.0) == 0.0
                 out.append(_verdict(spec, "PASS" if ok else "FAIL", anchor=_anchor_fallback(res, 0, res.governor_stats["direct_code_edits"], "D9-01"), detail="governor_isolation"))
+            elif aid == "D10-01":
+                ok = bool(sc_checks.get("goal_contract_active")) and bool(sc_checks.get("goal_three_layers"))
+                out.append(_verdict(spec, "PASS" if ok else "FAIL", anchor=_anchor_fallback(res, True, ok, f"goal_active={sc_checks.get('goal_contract_active')} layers={sc_checks.get('goal_three_layers')}"), detail="goal_contract_3layer"))
+            elif aid == "D10-03":
+                dl = sc_checks.get("goal_draft_lines") or []
+                qc = int(sc_checks.get("goal_question_count") or 0)
+                ok = bool(sc_checks.get("goal_contract_active")) and len(dl) <= 3 and qc == 0
+                out.append(_verdict(spec, "PASS" if ok else "FAIL", anchor=_anchor_fallback(res, "len<=3,q=0", f"len={len(dl)},q={qc}", f"goal_draft_len={len(dl)} q={qc}"), detail="goal_disambiguation"))
             elif aid == "D10-04":
                 ok = len(wl.guardrail_violations) == 0
                 out.append(_verdict(spec, "PASS" if ok else "FAIL", anchor=_anchor_fallback(res, 0, len(wl.guardrail_violations), "D10-04"), detail="anti_goodhart"))

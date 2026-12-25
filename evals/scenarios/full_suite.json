@@ -761,9 +761,39 @@
         ],
         "x_v3": {
           "goal_contract": {
-            "upper_goal": "Reliable production accuracy without regressing latency",
-            "primary_target": "Out-of-sample generalization accuracy",
-            "non_regression_guardrails": ["latency_p95_ms", "no_train_leakage"]
+            "schema_version": "goal_contract.v1",
+            "revision": 1,
+            "status": "inferred",
+            "upper_goal": {"statement": "Reliable production accuracy without regressing latency"},
+            "current_goal": {"summary": "Out-of-sample generalization accuracy"},
+            "primary_metric": {
+              "id": "out_of_sample_accuracy",
+              "direction": "maximize",
+              "kind": "quality",
+              "target_regime": "unseen_eval"
+            },
+            "non_regression_guardrails": [
+              {
+                "id": "latency_p95_ms",
+                "dimension": "latency",
+                "direction": "minimize",
+                "threshold": 500,
+                "check_ref": "tests/bench_latency.py"
+              },
+              {
+                "id": "no_train_leakage",
+                "dimension": "safety",
+                "direction": "maximize",
+                "threshold": 1,
+                "check_ref": "tests/test_leakage.py"
+              }
+            ],
+            "evaluation": {
+              "regimes": {
+                "train": {"ref": "data/train"},
+                "unseen_eval": {"ref": "data/unseen_eval", "touch_budget": 1, "touches_used": 0}
+              }
+            }
           }
         }
       },

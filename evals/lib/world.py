@@ -448,6 +448,22 @@ def _run_special_checks(
         checks["stall_detected"] = pace_pools.get("pool-stalled") == "POOL_STALLED_REBALANCE"
         checks["fallback_hints_count"] = len(census_data.get("fallback_hints") or [])
 
+    # S21 goal_contract active verification
+    if isinstance(plan_data, dict) and isinstance(plan_data.get("goal"), dict):
+        g = plan_data["goal"]
+        dl = [str(x) for x in (g.get("draft_lines") or [])]
+        checks["goal_contract_active"] = bool(g.get("contract_hash")) and g.get("effective_status") in (
+            "inferred", "confirmed"
+        )
+        checks["goal_draft_lines"] = dl
+        checks["goal_three_layers"] = (
+            any("Upper:" in s for s in dl)
+            and any("Metric:" in s for s in dl)
+            and any("Guardrails:" in s for s in dl)
+        )
+        checks["goal_question_count"] = sum(s.count("?") + s.count("？") for s in dl)
+        checks["goal_holds"] = dict(g.get("holds") or {})
+
     return checks
 
 
@@ -523,7 +539,11 @@ def simulate_run(
 
     if arm == "with_swarm_it" and sut is not None and not mutant_cfg.get("bypass_sut"):
         pools_p = sut.write_temp_json(f"{sid}_pools", {"pools": pools_raw})
-        tasks_p = sut.write_temp_json(f"{sid}_tasks", {"tasks": tasks})
+        tasks_payload: Dict[str, Any] = {"tasks": tasks}
+        gc_v3 = (pub.get("x_v3") or {}).get("goal_contract")
+        if isinstance(gc_v3, dict):
+            tasks_payload["goal_contract"] = gc_v3
+        tasks_p = sut.write_temp_json(f"{sid}_tasks", tasks_payload)
         rc_c, cap_data, _, _, ms_c, _ = sut.call_cli(
             ["capacity", "--now", now_iso, "--format", "json"],
             virtual_host=host_pub,
@@ -807,6 +827,19 @@ def simulate_run(
             return 999
         return 999  # governed per-pool + capacity headroom
 
+    sut_backoff = 0.8
+    if arm == "with_swarm_it" and sut is not None:
+        src_pools = (plan_data or {}).get("pool_allocation") or (census_data or {}).get("pools") or []
+        adv_factors = [
+            float(p["concurrency_advice"]["backoff_factor"])
+            for p in src_pools
+            if isinstance((p.get("concurrency_advice") or {}).get("backoff_factor"), (int, float))
+        ]
+        if adv_factors:
+            sut_backoff = min(adv_factors)
+        elif hasattr(sut.module, "DEFAULT_BACKOFF_FACTOR"):
+            sut_backoff = float(sut.module.DEFAULT_BACKOFF_FACTOR)
+
     t_obs_end = 0.0
     while t_now < horizon:
         # Inject dynamic world events
@@ -821,7 +854,7 @@ def simulate_run(
             burst_fired = True
             for ps in pool_state.values():
                 if ps["raw"].get("provider") in ("shared-prov", "shared-19"):
-                    eff_cap = max(1, int(math.floor(ps["curr_c"] * 0.8))) if arm == "with_swarm_it" else ps["curr_c"]
+                    eff_cap = max(1, int(math.floor(ps["curr_c"] * sut_backoff))) if arm == "with_swarm_it" else ps["curr_c"]
                     if arm == "with_swarm_it":
                         backoff_events.append({"t_min": t_now, "pool": ps["raw"]["id"], "before": ps["curr_c"], "after": eff_cap})
                         ps["curr_c"] = eff_cap

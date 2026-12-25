@@ -30,7 +30,7 @@ REQUIRED_PACK_KEYS = (
 )
 
 _JARGON_RE = re.compile(
-    r"(?:--[a-z0-9-]+|`[^`]+`|\b[A-Z]{2,}_[A-Z0-9_]+\b|\b[a-z]+/[a-z0-9_./-]+\b)"
+    r"(?:--[a-z][a-z0-9-]+|`[^`]+`|\b[A-Z]{2,}[A-Z0-9_]*_[A-Z0-9_]+\b|\b[a-z]+/[a-z0-9_./-]+\b)"
 )
 _MASK_RES = (
     (re.compile(r"swarm[-_]it(?:\.py)?", re.IGNORECASE), "planner"),

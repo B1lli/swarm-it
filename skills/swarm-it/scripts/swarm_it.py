@@ -1934,6 +1934,17 @@ def _load_jsonl_dicts(path: str) -> List[Dict[str, Any]]:
 # Subcommand 4: Stage-0 fast ignition (`quickstart`)
 # ---------------------------------------------------------------------------
 
+def _norm_task(raw: Dict[str, Any], tid: str) -> Dict[str, Any]:
+    item = dict(raw)
+    item["id"] = tid
+    item["tier"] = normalize_task_tier(item.get("tier"))
+    item["depends_on"] = [str(d) for d in (item.get("depends_on") or []) if d]
+    item["write_scope"] = [] if item.get("read_only") else [str(s) for s in (item.get("write_scope") or []) if s]
+    item["read_scope"] = [str(s) for s in (item.get("read_scope") or []) if s]
+    item["verify_locks"] = [str(v) for v in (item.get("verify_locks") or []) if v]
+    return item
+
+
 def run_quickstart(
     tasks_raw: Sequence[Dict[str, Any]],
     *,
@@ -1976,25 +1987,15 @@ def run_quickstart(
         if tid in seen:
             continue
         seen.add(tid)
-        t = dict(raw)
-        t["id"] = tid
-        t["tier"] = normalize_task_tier(t.get("tier"))
-        t["depends_on"] = [str(d) for d in (t.get("depends_on") or []) if d]
-        t["write_scope"] = [] if t.get("read_only") else [str(s) for s in (t.get("write_scope") or []) if s]
-        t["read_scope"] = [str(s) for s in (t.get("read_scope") or []) if s]
-        t["verify_locks"] = [str(v) for v in (t.get("verify_locks") or []) if v]
+        t = _norm_task(raw, tid)
         di = _resolve_duration(t, None)
         wclass = infer_workload_class(t, None)
 
         status = str(t.get("status") or "ready").lower().strip()
-        if t.get("needs_human"):
-            deferred.append({"id": tid, "reason": "needs_human_approval"})
-            continue
-        if t.get("requires_quota_reset") or t.get("touches_holdout") or t.get("touches_secrets"):
-            deferred.append({"id": tid, "reason": "red_line_guard"})
-            continue
-        if t.get("gates_mounted") is False:
-            deferred.append({"id": tid, "reason": "gates_not_mounted"})
+        hg = _rk.hard_gate_reasons(t)
+        if hg:
+            r0 = hg[0]
+            deferred.append({"id": tid, "reason": "red_line_guard" if r0.startswith("red_line_") else r0})
             continue
         w0_ok, w0_reason = _ga.wave0_safe_filter(t, goal_eval)
         if not w0_ok:
@@ -2233,14 +2234,7 @@ def run_plan(
             warnings.append(f"duplicate_task_id:{tid}")
             continue
         seen_ids.add(tid)
-        item = dict(t)
-        item["id"] = tid
-        item["tier"] = normalize_task_tier(item.get("tier"))
-        item["depends_on"] = [str(d) for d in (item.get("depends_on") or []) if d]
-        item["write_scope"] = [] if item.get("read_only") else [str(s) for s in (item.get("write_scope") or []) if s]
-        item["read_scope"] = [str(s) for s in (item.get("read_scope") or []) if s]
-        item["verify_locks"] = [str(v) for v in (item.get("verify_locks") or []) if v]
-        tasks.append(item)
+        tasks.append(_norm_task(t, tid))
 
     by_id = {t["id"]: t for t in tasks}
     deps_map = {t["id"]: t["depends_on"] for t in tasks}
@@ -2298,23 +2292,15 @@ def run_plan(
         if tid in running_set:
             continue
         status = str(t.get("status") or "ready").lower().strip()
-        if t.get("needs_human"):
-            hold_reasons[tid] = "needs_human_approval"
-        elif t.get("requires_quota_reset"):
-            hold_reasons[tid] = "red_line_no_reset_forever"
-        elif t.get("touches_holdout") or t.get("touches_secrets"):
-            hold_reasons[tid] = "red_line_data_boundary"
-        elif t.get("gates_mounted") is False:
-            hold_reasons[tid] = "gates_not_mounted"
+        hg = _rk.hard_gate_reasons(t)
+        if hg:
+            hold_reasons[tid] = hg[0]
         elif status in INACTIVE_STATUSES:
             hold_reasons[tid] = f"inactive_status:{status}"
-        else:
-            ev = float(t.get("ev", 1.0))
-            ga = float(t.get("goal_alignment", 1.0))
-            if ev <= 0.0:
-                hold_reasons[tid] = "non_positive_ev"
-            elif ga < goal_min:
-                hold_reasons[tid] = "low_goal_alignment"
+        elif float(t.get("ev", 1.0)) <= 0.0:
+            hold_reasons[tid] = "non_positive_ev"
+        elif float(t.get("goal_alignment", 1.0)) < goal_min:
+            hold_reasons[tid] = "low_goal_alignment"
         if tid not in hold_reasons and tid in goal_eval["holds"]:
             hold_reasons[tid] = goal_eval["holds"][tid]
 
@@ -4036,6 +4022,12 @@ def _emit_output(
             print("```")
 
 
+def _add_out_args(p: argparse.ArgumentParser, default: str = "md") -> None:
+    p.add_argument("--format", dest="fmt", choices=("md", "json", "both"), default=default)
+    p.add_argument("--out-json", default=None)
+    p.add_argument("--out-md", default=None)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="swarm_it",
@@ -4049,9 +4041,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap.add_argument("--wave0-ratio", type=float, default=DEFAULT_WAVE0_RATIO)
     p_cap.add_argument("--wave0-max", type=int, default=DEFAULT_WAVE0_MAX)
     p_cap.add_argument("--now", dest="now_iso", default=None)
-    p_cap.add_argument("--format", dest="fmt", choices=("md", "json", "both"), default="md")
-    p_cap.add_argument("--out-json", default=None)
-    p_cap.add_argument("--out-md", default=None)
+    _add_out_args(p_cap)
 
     p_qs = sub.add_parser("quickstart", help="Stage-0 fast ignition: pick Wave-0 tasks + parallel analysis commands.")
     p_qs.add_argument("--tasks", required=True, help="Path to tasks JSON.")
@@ -4069,9 +4059,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_qs.add_argument("--reserve-buffer-ratio", type=float, default=DEFAULT_BUFFER_RATIO)
     p_qs.add_argument("--goal-min", type=float, default=DEFAULT_GOAL_MIN)
     p_qs.add_argument("--max-wave0", type=int, default=DEFAULT_WAVE0_MAX)
-    p_qs.add_argument("--format", dest="fmt", choices=("md", "json", "both"), default="md")
-    p_qs.add_argument("--out-json", default=None)
-    p_qs.add_argument("--out-md", default=None)
+    _add_out_args(p_qs)
 
     p_cen = sub.add_parser("census", help="Inventory multi-pool quotas, reset windows, and reserve fallback hints.")
     p_cen.add_argument(
@@ -4085,9 +4073,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cen.add_argument("--reserve-pct", type=float, default=DEFAULT_RESERVE_PCT)
     p_cen.add_argument("--reserve-hint-pct", type=float, default=DEFAULT_RESERVE_HINT_PCT)
     p_cen.add_argument("--now", dest="now_iso", default=None)
-    p_cen.add_argument("--format", dest="fmt", choices=("md", "json", "both"), default="md")
-    p_cen.add_argument("--out-json", default=None)
-    p_cen.add_argument("--out-md", default=None)
+    _add_out_args(p_cen)
 
     p_prof = sub.add_parser("profile", help="Profile historical session durations (read-only).")
     p_prof.add_argument("--sources", default="codex,claude,antigravity", help="Comma-separated sources.")
@@ -4096,9 +4082,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_prof.add_argument("--max-files-per-source", type=int, default=200)
     p_prof.add_argument("--idle-gap-sec", type=float, default=DEFAULT_IDLE_GAP_SEC)
     p_prof.add_argument("--now", dest="now_iso", default=None)
-    p_prof.add_argument("--format", dest="fmt", choices=("md", "json", "both"), default="md")
-    p_prof.add_argument("--out-json", default=None)
-    p_prof.add_argument("--out-md", default=None)
+    _add_out_args(p_prof)
 
     p_plan = sub.add_parser("plan", help="Run 6-gate parallelism check, EV/LPT ranking, and pool assignment.")
     p_plan.add_argument("--tasks", required=True, help="Path to tasks JSON.")
@@ -4136,9 +4120,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--reserve-buffer-ratio", type=float, default=DEFAULT_BUFFER_RATIO)
     p_plan.add_argument("--goal-min", type=float, default=DEFAULT_GOAL_MIN)
     p_plan.add_argument("--max-burst-tasks", type=int, default=None)
-    p_plan.add_argument("--format", dest="fmt", choices=("md", "json", "both"), default="md")
-    p_plan.add_argument("--out-json", default=None)
-    p_plan.add_argument("--out-md", default=None)
+    _add_out_args(p_plan)
 
     p_fil = sub.add_parser(
         "suggest-fillers",
@@ -4151,9 +4133,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fil.add_argument("--max-fillers", type=int, default=DEFAULT_MAX_FILLERS)
     p_fil.add_argument("--large-file-lines", type=int, default=DEFAULT_LARGE_FILE_LINES)
     p_fil.add_argument("--structure-only", action="store_true", help="Skip integer TODO/FIXME marker counting.")
-    p_fil.add_argument("--format", dest="fmt", choices=("md", "json", "both"), default="md")
-    p_fil.add_argument("--out-json", default=None)
-    p_fil.add_argument("--out-md", default=None)
+    _add_out_args(p_fil)
 
     p_pace = sub.add_parser(
         "pace",
@@ -4166,9 +4146,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pace.add_argument("--allow-cache-cliff", action="store_true", help="Allow >=55m intervals without 50m clamp.")
     p_pace.add_argument("--delivery-ratio", type=float, default=None, help="Verified EV done / planned EV due.")
     p_pace.add_argument("--expected-interval-min", type=float, default=None, help="Expected poll interval.")
-    p_pace.add_argument("--format", dest="fmt", choices=("md", "json", "both"), default="md")
-    p_pace.add_argument("--out-json", default=None)
-    p_pace.add_argument("--out-md", default=None)
+    _add_out_args(p_pace)
 
     p_rep = sub.add_parser("report", help="Compute sprint ROI report and optionally append calibrated duration ledger.")
     p_rep.add_argument("--outcomes", required=True, help="Path to outcomes JSONL.")
@@ -4181,14 +4159,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--card", action="store_true", help="Emit zero-leak shareable battle card.")
     p_rep.add_argument("--scope-violations", type=int, default=0, help="Count shown on --card.")
     p_rep.add_argument("--now", dest="now_iso", default=None)
-    p_rep.add_argument("--format", dest="fmt", choices=("md", "json", "both"), default="md")
-    p_rep.add_argument("--out-json", default=None)
-    p_rep.add_argument("--out-md", default=None)
+    _add_out_args(p_rep)
 
     p_doc = sub.add_parser("doctor", help="Fast environment, CLI, permission, sleep, and 2D headroom check.")
-    p_doc.add_argument("--format", dest="fmt", choices=("md", "json", "both"), default="md")
-    p_doc.add_argument("--out-json", default=None)
-    p_doc.add_argument("--out-md", default=None)
+    _add_out_args(p_doc)
 
     p_vs = sub.add_parser("verify-scope", help="0-token git diff audit against allowed write_scope.")
     p_vs.add_argument("--repo", default=".", help="Git repo directory.")
@@ -4197,9 +4171,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_vs.add_argument("--max-diff-lines", type=int, default=None, help="Optional changed-line budget.")
     p_vs.add_argument("--forbidden", action="append", default=[], help="Extra forbidden prefix.")
     p_vs.add_argument("--strict", action="store_true", help="Exit 3 when verdict is not PASS.")
-    p_vs.add_argument("--format", dest="fmt", choices=("md", "json", "both"), default="md")
-    p_vs.add_argument("--out-json", default=None)
-    p_vs.add_argument("--out-md", default=None)
+    _add_out_args(p_vs)
 
     p_exp = sub.add_parser("explain", help="Explain unified resource decisions for a task (zero-leak).")
     p_exp.add_argument("--tasks", required=True, help="Path to tasks JSON.")
@@ -4207,9 +4179,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--profile", default=None, help="Profile name or 'auto'.")
     p_exp.add_argument("--mode", choices=("speed", "quota"), default=None)
     p_exp.add_argument("--resource", action="append", default=[], help="Resource spec ID=HAVE/CAP[,...].")
-    p_exp.add_argument("--format", dest="fmt", choices=("md", "json", "both"), default="json")
-    p_exp.add_argument("--out-json", default=None)
-    p_exp.add_argument("--out-md", default=None)
+    _add_out_args(p_exp, default="json")
 
     p_gov = sub.add_parser("governor", help="CAS-fenced Swarm Governor control plane.")
     p_gov.add_argument("action", choices=("decide", "init", "apply", "status", "handoff"))

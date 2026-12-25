@@ -42,7 +42,18 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py quickst
 > `PYTHONDONTWRITEBYTECODE=1 python3 -B evals/run_eval.py sim` · `evals/run_eval.py meta`（**10/10** 变异体全击杀）。
 > 对比 `naive_uncontrolled_parallel` 的原始 M01 速度比 `0.70x` 系对方绕过 CPU/磁盘安全底线所致（计分卡保留 `EFFECT_FLOOR_BREACH` 如实披露）。
 
-### V3 核心新能力
+### 自我消融实证（`v3.0.1` · `SKILL.md`：`9.8 KB → 3.2 KB → 1.76 KB`）
+
+基于 `evals/live_mini/`（5 包、`n=2`、无工具隔离实测）：
+
+| 变体 | 体积 | `LM05` 纯 Skill 输入税 | 5 包总费用 | 实测结论 |
+| :--- | ---: | ---: | ---: | :--- |
+| 旧版 `SKILL.md` | `9.8 KB` | `+3,116 tok` | `$0.060` | 冗长清单诱发 `LM01` 幻觉假通过 |
+| `v3.0.0` 精简版 | `3.2 KB` | `+1,153 tok`（`-63%`） | `$0.042` | 消除长 Prompt 幻觉（双轮 `44/44`） |
+| `Ultra-Lean`（`B4`；`v3.0.1` 为 `1.76 KB`） | `1.55 KB` | **`+501 tok`（`-84%`）** | **`$0.035`** | **比无 Skill 裸跑总费用低 `39%`**（发行版较 `9.8 KB` 瘦 `82%`） |
+| 无 Skill 裸跑 | `0 B` | `+0 tok` | `$0.057` | 多烧 **`2.5x` 冗余思考 Token**（`8,938` vs `3,584`），R1 跌至 `19/22` |
+
+### V3 核心新能力（`v3.0.1`）
 
 - **2D 正交 `(compute, disk)` 负载探测**：磁盘爆红不再被误判为 CPU 过载（`capacity`、`doctor`）。
 - **目的 × 多维资源统一内核**：支持 `deadline_sprint`、`expiring_harvest`、**`attention_first`**（保护人类注意力/耐心的“说人话”模式）、`budget_strict`、`specialty_conserve`（特种稀缺配额 `pre_spend_rehearsal` 预演门）与 `auto`。可直接体验 [`examples/sample_multimodal_tasks.json`](examples/sample_multimodal_tasks.json)！

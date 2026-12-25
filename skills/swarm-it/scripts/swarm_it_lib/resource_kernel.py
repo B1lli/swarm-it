@@ -148,6 +148,29 @@ def profile_weight(profile_name: str, dim: str) -> float:
     return float(prof["weights"].get(dim, DEFAULT_WEIGHTS.get(dim, 1.0)))
 
 
+_DEFAULT_KINDS: Dict[str, str] = {
+    "cash": "consumable",
+    "specialty_tokens": "consumable",
+    "wall_clock": "deadline_window",
+    "compute": "capacity_gauge",
+    "disk": "capacity_gauge",
+}
+
+
+def hard_gate_reasons(task: Dict[str, Any]) -> List[str]:
+    """Single source of truth for non-negotiable Gate 1/2 task holds."""
+    reasons: List[str] = []
+    if task.get("needs_human"):
+        reasons.append("needs_human_approval")
+    if task.get("requires_quota_reset"):
+        reasons.append("red_line_no_reset_forever")
+    if task.get("touches_holdout") or task.get("touches_secrets"):
+        reasons.append("red_line_data_boundary")
+    if task.get("gates_mounted") is False:
+        reasons.append("gates_not_mounted")
+    return reasons
+
+
 def parse_resource_spec(spec: str) -> Res:
     """Parse --resource ID=HAVE/CAP[,floor=N,reset=S,kind=K,unit=U,unlimited=true]."""
     if "=" not in spec:
@@ -172,34 +195,19 @@ def parse_resource_spec(spec: str) -> Res:
         kv[k.strip().lower()] = v.strip()
 
     dim = res_dim(rid)
-    default_kind = "cognitive_budget" if dim in SOFT_DEFAULT_DIMS else (
-        "consumable" if dim in ("cash", "specialty_tokens") else (
-            "deadline_window" if dim == "wall_clock" else (
-                "capacity_gauge" if dim in ("compute", "disk") else "renewable_rate"
-            )
-        )
-    )
-    kind = kv.get("kind", default_kind)
-    unit = kv.get("unit", "units")
-    floor = float(kv.get("floor", "0"))
-    reset_in = float(kv.get("reset", "inf"))
-    window = float(kv.get("window", "0"))
-    unlimited = kv.get("unlimited", "").lower() in ("1", "true", "yes")
-    soft = dim in SOFT_DEFAULT_DIMS
-    if dim == "cash":
-        unlimited = False
+    default_kind = "cognitive_budget" if dim in SOFT_DEFAULT_DIMS else _DEFAULT_KINDS.get(dim, "renewable_rate")
     return Res(
         id=rid,
-        kind=kind,
-        unit=unit,
+        kind=kv.get("kind", default_kind),
+        unit=kv.get("unit", "units"),
         have=have,
         cap=cap,
-        hard_floor=floor,
+        hard_floor=float(kv.get("floor", "0")),
         forecast=float(kv["forecast"]) if "forecast" in kv else None,
-        reset_in=reset_in,
-        window=window,
-        unlimited=unlimited,
-        soft=soft,
+        reset_in=float(kv.get("reset", "inf")),
+        window=float(kv.get("window", "0")),
+        unlimited=False if dim == "cash" else (kv.get("unlimited", "").lower() in ("1", "true", "yes")),
+        soft=dim in SOFT_DEFAULT_DIMS,
     )
 
 
@@ -234,100 +242,74 @@ def classify_resource(
     pinned = dim in prof.get("pin", ())
 
     span = max(res.cap - res.hard_floor, 1e-9)
-    if res.have is None:
-        state = "EXHAUSTED" if dim == "cash" else "SCARCE"
-        w_eff = profile_weight(profile_name, dim) * 2.0
-        lam = math.inf if state == "EXHAUSTED" else w_eff * 4.0
-        return {
-            "id": res.id,
-            "dim": dim,
-            "state": state,
-            "raw_state": state,
-            "unknown": True,
-            "tau": 1.0,
-            "head": 0.0,
-            "idle": 0.0,
-            "idle_abs": 0.0,
-            "beta": math.inf if state == "EXHAUSTED" else 4.0,
-            "w_eff": w_eff,
-            "lam": lam,
-            "soft_exhausted": False,
-            "stable_since": now_sec,
-            "res": res,
-        }
-
-    head = res.have - res.hard_floor
-    fc = 0.0 if res.forecast is None else max(0.0, float(res.forecast))
-    if head <= 0:
-        tau = 1.0
-    else:
-        tau = max(0.0, min(1.0, max(1.0 - 2.0 * head / span, fc / head)))
-    idle = (head - fc) / span if res.forecast is not None else 0.0
-    exp_limit = min(86400.0, max(1.0, horizon_ratio * res.window)) if res.window > 0 else 0.0
-
-    # Raw classification (first match wins)
-    if res.unlimited and dim != "cash":
-        raw_state = "ENDLESS_OR_ABUNDANT"
-    elif head <= 0:
-        raw_state = "EXHAUSTED"
-    elif (
-        res.kind == "renewable_rate"
-        and res.forecast is not None
-        and res.window > 0
-        and 0.0 < res.reset_in <= exp_limit
-        and idle >= 0.15
-    ):
-        raw_state = "EXPIRING_SURPLUS"
-    elif tau >= 0.80:
-        raw_state = "SCARCE"
-    elif (
-        res.kind in ("renewable_rate", "capacity_gauge")
-        and dim not in STORABLE_DIMS
-        and res.forecast is not None
-        and tau <= 0.10
-    ):
-        raw_state = "ENDLESS_OR_ABUNDANT"
-    else:
-        raw_state = "BOUNDED"
-
-    # Exit deadband checks when relaxing from a more severe state
-    state = raw_state
+    unknown = res.have is None
+    soft_ex = False
     next_stable = now_sec
-    if prev_state in STATE_SEVERITY and STATE_SEVERITY[raw_state] < STATE_SEVERITY[prev_state]:
-        can_exit = True
-        if prev_state == "EXHAUSTED" and head < 0.05 * span:
-            can_exit = False
-        elif prev_state == "SCARCE" and tau >= 0.65:
-            can_exit = False
-        elif prev_state == "EXPIRING_SURPLUS" and raw_state == "ENDLESS_OR_ABUNDANT" and idle >= 0.08:
-            can_exit = False
-        elapsed = (now_sec - stable_since) if stable_since is not None else dwell_sec
-        if not can_exit or elapsed < dwell_sec:
-            state = prev_state
-            next_stable = stable_since if stable_since is not None else now_sec
-    elif prev_state == raw_state and stable_since is not None:
-        next_stable = stable_since
-
-    # Profile pin upgrades BOUNDED -> SCARCE pricing without overriding EXHAUSTED/EXPIRING/ABUNDANT
-    eff_state = "SCARCE" if (pinned and state == "BOUNDED") else state
-    soft_ex = bool(eff_state == "EXHAUSTED" and res.soft and not res.hard_cap_set)
-    w_eff = profile_weight(profile_name, dim) * (1.0 + tau)
-    if soft_ex:
-        lam = 8.0 * w_eff
-    elif eff_state == "EXHAUSTED":
-        lam = math.inf
+    if unknown:
+        eff_state = state = "EXHAUSTED" if dim == "cash" else "SCARCE"
+        tau, head, idle_abs = 1.0, 0.0, 0.0
+        w_eff = profile_weight(profile_name, dim) * 2.0
+        lam = math.inf if eff_state == "EXHAUSTED" else w_eff * 4.0
     else:
-        lam = w_eff * STATE_BETA[eff_state]
+        head = res.have - res.hard_floor
+        fc = 0.0 if res.forecast is None else max(0.0, float(res.forecast))
+        tau = 1.0 if head <= 0 else max(0.0, min(1.0, max(1.0 - 2.0 * head / span, fc / head)))
+        idle = (head - fc) / span if res.forecast is not None else 0.0
+        idle_abs = max(0.0, head - fc) if res.forecast is not None else max(0.0, head)
+        exp_limit = min(86400.0, max(1.0, horizon_ratio * res.window)) if res.window > 0 else 0.0
+
+        if res.unlimited and dim != "cash":
+            raw_state = "ENDLESS_OR_ABUNDANT"
+        elif head <= 0:
+            raw_state = "EXHAUSTED"
+        elif (
+            res.kind == "renewable_rate"
+            and res.forecast is not None
+            and res.window > 0
+            and 0.0 < res.reset_in <= exp_limit
+            and idle >= 0.15
+        ):
+            raw_state = "EXPIRING_SURPLUS"
+        elif tau >= 0.80:
+            raw_state = "SCARCE"
+        elif (
+            res.kind in ("renewable_rate", "capacity_gauge")
+            and dim not in STORABLE_DIMS
+            and res.forecast is not None
+            and tau <= 0.10
+        ):
+            raw_state = "ENDLESS_OR_ABUNDANT"
+        else:
+            raw_state = "BOUNDED"
+
+        state = raw_state
+        if prev_state in STATE_SEVERITY and STATE_SEVERITY[raw_state] < STATE_SEVERITY[prev_state]:
+            can_exit = not (
+                (prev_state == "EXHAUSTED" and head < 0.05 * span)
+                or (prev_state == "SCARCE" and tau >= 0.65)
+                or (prev_state == "EXPIRING_SURPLUS" and raw_state == "ENDLESS_OR_ABUNDANT" and idle >= 0.08)
+            )
+            elapsed = (now_sec - stable_since) if stable_since is not None else dwell_sec
+            if not can_exit or elapsed < dwell_sec:
+                state = prev_state
+                next_stable = stable_since if stable_since is not None else now_sec
+        elif prev_state == raw_state and stable_since is not None:
+            next_stable = stable_since
+
+        eff_state = "SCARCE" if (pinned and state == "BOUNDED") else state
+        soft_ex = bool(eff_state == "EXHAUSTED" and res.soft and not res.hard_cap_set)
+        w_eff = profile_weight(profile_name, dim) * (1.0 + tau)
+        lam = 8.0 * w_eff if soft_ex else (math.inf if eff_state == "EXHAUSTED" else w_eff * STATE_BETA[eff_state])
 
     return {
         "id": res.id,
         "dim": dim,
         "state": eff_state,
         "raw_state": state,
-        "unknown": False,
+        "unknown": unknown,
         "tau": round(tau, 4),
         "head": max(0.0, head),
-        "idle_abs": max(0.0, head - fc) if res.forecast is not None else max(0.0, head),
+        "idle_abs": idle_abs,
         "beta": STATE_BETA[eff_state],
         "w_eff": w_eff,
         "lam": lam,
@@ -610,6 +592,20 @@ def lint_plain_human_text(
     }
 
 
+def _hold_decision(task: Dict[str, Any], reasons: Sequence[str]) -> Dict[str, Any]:
+    return {
+        "id": str(task.get("id") or "task"),
+        "band": task["_band"],
+        "goal_class": task["_goal_cls"],
+        "ev": task["_ev"],
+        "run": False,
+        "utility": 0.0,
+        "option": None,
+        "blocked_by": list(reasons),
+        "dominant": None,
+    }
+
+
 def evaluate_unified_plan(
     tasks: Sequence[Dict[str, Any]],
     resources: Sequence[Res],
@@ -620,31 +616,25 @@ def evaluate_unified_plan(
     now_sec: float = 0.0,
 ) -> Dict[str, Any]:
     """Run the 4-layer single-path pipeline: HARD -> BAND -> UTILITY -> RESERVE -> DIRECTIVES."""
-    classified: Dict[str, Dict[str, Any]] = {}
-    for r in resources:
-        prev_st, prev_t = (prev_states or {}).get(r.id, (None, None))
-        classified[r.id] = classify_resource(
-            r,
-            profile_name="default",
-            prev_state=prev_st,
-            stable_since=prev_t,
-            now_sec=now_sec,
-        )
+    prev_map = prev_states or {}
 
+    def _classify_all(prof_name: str, horizon_ratio: float) -> Dict[str, Dict[str, Any]]:
+        return {
+            r.id: classify_resource(
+                r, profile_name=prof_name, horizon_ratio=horizon_ratio,
+                prev_state=prev_map.get(r.id, (None, None))[0],
+                stable_since=prev_map.get(r.id, (None, None))[1],
+                now_sec=now_sec,
+            )
+            for r in resources
+        }
+
+    classified = _classify_all("default", 0.5)
     prof_name, prof_source = resolve_profile(explicit_profile, mode, list(classified.values()), tasks)
     prof = PROFILES[prof_name]
     horizon_ratio = float(prof.get("horizon", 0.5))
-    classified = {
-        r.id: classify_resource(
-            r,
-            profile_name=prof_name,
-            horizon_ratio=horizon_ratio,
-            prev_state=(prev_states or {}).get(r.id, (None, None))[0],
-            stable_since=(prev_states or {}).get(r.id, (None, None))[1],
-            now_sec=now_sec,
-        )
-        for r in resources
-    }
+    if prof_name != "default" or horizon_ratio != 0.5:
+        classified = _classify_all(prof_name, horizon_ratio)
     rem_head: Dict[str, float] = {rid: st["head"] for rid, st in classified.items()}
     frozen_ref: Dict[str, float] = {rid: max(1e-9, st["head"]) for rid, st in classified.items()}
     unknown_probes_used: Dict[str, int] = {}
@@ -657,19 +647,11 @@ def evaluate_unified_plan(
             gcls, ev_val, _ = goal_class_and_value(t["assertions"])
         else:
             ev_val = float(t.get("ev", 3.0))
-            if ev_val >= 8.0:
-                gcls = "MUST"
-            elif ev_val >= 3.0:
-                gcls = "LIKELY"
-            else:
-                gcls = "PRUNE"
+            gcls = "MUST" if ev_val >= 8.0 else ("LIKELY" if ev_val >= 3.0 else "PRUNE")
         ex_st, ex_veto = certify_exclusive(t)
-        if ex_st == "evidenced":
-            evidenced_count += 1
-        t["_goal_cls"] = gcls
-        t["_ev"] = ev_val
-        t["_exclusive_certified"] = ex_st
-        t["_exclusive_veto"] = ex_veto
+        evidenced_count += int(ex_st == "evidenced")
+        t["_goal_cls"], t["_ev"] = gcls, ev_val
+        t["_exclusive_certified"], t["_exclusive_veto"] = ex_st, ex_veto
         all_opts = list(t.get("options") or [{"pool_id": "default", "pool_tier": "standard", "effort": "medium"}])
         t["_all_opts"] = all_opts
         t["_band"] = band(t, gcls, ev_val, all_opts)
@@ -686,42 +668,16 @@ def evaluate_unified_plan(
 
     decisions: List[Dict[str, Any]] = []
     hot_dims: Set[str] = set()
-    blocked_reasons_all: Set[str] = set()
 
     for t in prepared:
         tid = str(t.get("id") or "task")
         b = t["_band"]
-        gate_rej: List[str] = []
-        if t.get("needs_human"):
-            gate_rej.append("needs_human_approval")
-        if t.get("requires_quota_reset"):
-            gate_rej.append("red_line_no_reset_forever")
-        if t.get("touches_holdout") or t.get("touches_secrets"):
-            gate_rej.append("red_line_data_boundary")
-        if t.get("gates_mounted") is False:
-            gate_rej.append("gates_not_mounted")
+        gate_rej = hard_gate_reasons(t)
         if gate_rej:
-            decisions.append(
-                {
-                    "id": tid, "band": b, "goal_class": t["_goal_cls"], "ev": t["_ev"],
-                    "run": False, "utility": 0.0, "option": None, "blocked_by": gate_rej, "dominant": None,
-                }
-            )
+            decisions.append(_hold_decision(t, gate_rej))
             continue
         if b == "P4" and not t.get("allow_p4", False):
-            decisions.append(
-                {
-                    "id": tid,
-                    "band": b,
-                    "goal_class": t["_goal_cls"],
-                    "ev": t["_ev"],
-                    "run": False,
-                    "utility": 0.0,
-                    "option": None,
-                    "blocked_by": ["pruned:no_goal_link" if t["_goal_cls"] == "PRUNE" else "p4_held"],
-                    "dominant": None,
-                }
-            )
+            decisions.append(_hold_decision(t, ["pruned:no_goal_link" if t["_goal_cls"] == "PRUNE" else "p4_held"]))
             continue
 
         best: Optional[Tuple[Tuple[int, float, str], Dict[str, Any], float, str, float, Dict[str, float]]] = None
@@ -729,7 +685,6 @@ def evaluate_unified_plan(
         if t.get("rehearsal_gate") and not t.get("rehearsed", False):
             rej.append(f"rehearsal:{t['rehearsal_gate']}")
             hot_dims.add("specialty_tokens")
-            blocked_reasons_all.add(f"rehearsal:{t['rehearsal_gate']}")
 
         if not rej:
             for opt in t["_all_opts"]:
@@ -743,49 +698,40 @@ def evaluate_unified_plan(
                 demand: Dict[str, float] = dict(opt.get("demand") or t.get("demand") or {})
                 if t.get("human"):
                     att_d, pat_d = estimate_human_demand(t["human"])
-                    if "human_attention" in classified:
-                        demand["human_attention"] = demand.get("human_attention", 0.0) + att_d
-                    if "human_patience" in classified:
-                        demand["human_patience"] = demand.get("human_patience", 0.0) + pat_d
+                    for hk, hv in (("human_attention", att_d), ("human_patience", pat_d)):
+                        if hk in classified:
+                            demand[hk] = demand.get(hk, 0.0) + hv
 
                 opt_blocked = False
-                cost = 0.0
-                dom_rid = ""
-                dom_c = -1.0
-                urgency = 0.0
+                cost, dom_rid, dom_c, urgency = 0.0, "", -1.0, 0.0
                 for rid, q_raw in demand.items():
                     q = max(0.0, float(q_raw))
                     if q <= 0.0:
                         continue
+                    err_r: Optional[str] = None
                     if rid not in classified:
-                        rej.append(f"unknown_resource:{rid}")
-                        opt_blocked = True
-                        break
-                    st = classified[rid]
-                    if st["unknown"]:
-                        if st["dim"] == "cash":
-                            rej.append(f"exhausted:{rid}")
-                            opt_blocked = True
-                            break
-                        if unknown_probes_used.get(rid, 0) >= 1:
-                            rej.append(f"unknown_probe_cap:{rid}")
-                            opt_blocked = True
-                            break
-                    if st["state"] == "EXHAUSTED" and not st["soft_exhausted"]:
-                        rej.append(f"exhausted:{rid}")
-                        hot_dims.add(st["dim"])
-                        opt_blocked = True
-                        break
-                    if not st["soft_exhausted"] and not st["unknown"] and q > rem_head[rid]:
-                        rej.append(f"insufficient:{rid}")
-                        hot_dims.add(st["dim"])
+                        err_r = f"unknown_resource:{rid}"
+                    else:
+                        st = classified[rid]
+                        if st["unknown"] and st["dim"] == "cash":
+                            err_r = f"exhausted:{rid}"
+                        elif st["unknown"] and unknown_probes_used.get(rid, 0) >= 1:
+                            err_r = f"unknown_probe_cap:{rid}"
+                        elif st["state"] == "EXHAUSTED" and not st["soft_exhausted"]:
+                            err_r = f"exhausted:{rid}"
+                            hot_dims.add(st["dim"])
+                        elif not st["soft_exhausted"] and not st["unknown"] and q > rem_head[rid]:
+                            err_r = f"insufficient:{rid}"
+                            hot_dims.add(st["dim"])
+                    if err_r:
+                        rej.append(err_r)
                         opt_blocked = True
                         break
                     d_norm = q / frozen_ref[rid]
                     if st["state"] == "EXPIRING_SURPLUS":
                         p90_s = float(opt.get("p90_s", t.get("p90_min", 5.0) * 60.0))
                         if p90_s > st["res"].reset_in or q > st["idle_abs"]:
-                            c_r = st["w_eff"] * d_norm  # Revert cross-window/overflow to BOUNDED price
+                            c_r = st["w_eff"] * d_norm
                         else:
                             c_r = 0.0
                             hz = max(1.0, st["res"].window * horizon_ratio)
@@ -794,8 +740,7 @@ def evaluate_unified_plan(
                         c_r = st["lam"] * d_norm
                     cost += c_r
                     if c_r > dom_c:
-                        dom_c = c_r
-                        dom_rid = rid
+                        dom_c, dom_rid = c_r, rid
                 if opt_blocked:
                     continue
                 _, pf = capability_discount(
@@ -810,19 +755,7 @@ def evaluate_unified_plan(
                     best = (cand_key, opt, util, dom_rid, cost, demand)
 
         if best is None:
-            decisions.append(
-                {
-                    "id": tid,
-                    "band": b,
-                    "goal_class": t["_goal_cls"],
-                    "ev": t["_ev"],
-                    "run": False,
-                    "utility": 0.0,
-                    "option": None,
-                    "blocked_by": sorted(set(rej)),
-                    "dominant": None,
-                }
-            )
+            decisions.append(_hold_decision(t, sorted(set(rej))))
             continue
 
         _, opt, util, dom_rid, cost, used_demand = best

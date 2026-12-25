@@ -26,7 +26,10 @@ class SUTAdapter:
     def __init__(self, sut_path: Optional[pathlib.Path] = None) -> None:
         self.sut_path = pathlib.Path(sut_path or DEFAULT_SUT_PATH).resolve()
         self.source_text = self.sut_path.read_text(encoding="utf-8")
-        self.cli_sha256 = hashlib.sha256(self.source_text.encode("utf-8")).hexdigest()
+        lib_dir = self.sut_path.parent / "swarm_it_lib"
+        lib_texts = [p.read_text(encoding="utf-8") for p in sorted(lib_dir.glob("*.py"))] if lib_dir.is_dir() else []
+        self.cap_source_text = "\n".join([self.source_text] + lib_texts)
+        self.cli_sha256 = hashlib.sha256(self.cap_source_text.encode("utf-8")).hexdigest()
         self.module = self._load_module(self.sut_path)
         self.version = self._detect_version()
         self.capabilities: Set[str] = self._probe_capabilities()
@@ -68,6 +71,8 @@ class SUTAdapter:
             readme = self.sut_path.parents[3] / "README.md"
             if readme.is_file():
                 txt = readme.read_text(encoding="utf-8", errors="replace")
+                if "v3.0.1" in txt.lower():
+                    return "v3.0.1"
                 if "v3" in txt.lower() and "v3.0" in txt.lower():
                     return "v3.0.0"
         if "resource_kernel" in self.source_text or "plain_human_mode" in self.source_text:
@@ -109,13 +114,13 @@ class SUTAdapter:
                 if all(tok in sub_help_cache[sc] for tok in info["tokens"]):
                     found.add(cap_name)
             elif kind == "source_tokens":
-                if any(tok in self.source_text for tok in info["tokens"]):
+                if any(tok in self.cap_source_text for tok in info["tokens"]):
                     found.add(cap_name)
             elif kind == "source_or_help_tokens":
                 sc = info.get("subcommand", "plan")
                 if sc not in sub_help_cache:
                     sub_help_cache[sc] = self._help_text(sc)
-                combined = sub_help_cache[sc] + "\n" + self.source_text
+                combined = sub_help_cache[sc] + "\n" + self.cap_source_text
                 if any(tok in combined for tok in info["tokens"]):
                     found.add(cap_name)
         return found

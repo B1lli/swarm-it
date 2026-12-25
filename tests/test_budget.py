@@ -26,20 +26,20 @@ STDLIB_NAMES = getattr(sys, "stdlib_module_names", _PY39_STDLIB)
 LOCAL_PACKAGES = frozenset({"swarm_it_lib", "swarm_it"})
 
 AST_BUDGETS = {
-    "skills/swarm-it/scripts/swarm_it.py": 2400,
+    "skills/swarm-it/scripts/swarm_it.py": 2375,
     "skills/swarm-it/scripts/swarm_it_lib/__init__.py": 20,
     "skills/swarm-it/scripts/swarm_it_lib/io_safety.py": 320,
     "skills/swarm-it/scripts/swarm_it_lib/probes_2d.py": 360,
-    "skills/swarm-it/scripts/swarm_it_lib/resource_kernel.py": 560,
-    "skills/swarm-it/scripts/swarm_it_lib/goal_align.py": 490,
-    "skills/swarm-it/scripts/swarm_it_lib/governor.py": 570,
+    "skills/swarm-it/scripts/swarm_it_lib/resource_kernel.py": 505,
+    "skills/swarm-it/scripts/swarm_it_lib/goal_align.py": 460,
+    "skills/swarm-it/scripts/swarm_it_lib/governor.py": 545,
     "skills/swarm-it/scripts/swarm_it_lib/ops.py": 220,
 }
 
 DOC_BYTE_BUDGETS = {
     "AGENTS.md": 4096,
     "CONTRIBUTING.md": 3072,
-    "skills/swarm-it/SKILL.md": 4096,
+    "skills/swarm-it/SKILL.md": 2048,
     "skills/swarm-it/references/framework.md": 8192,
     "skills/swarm-it/references/governor.md": 3584,
     "skills/swarm-it/references/goal-alignment.md": 3584,

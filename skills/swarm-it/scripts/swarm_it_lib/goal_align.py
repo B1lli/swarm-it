@@ -83,6 +83,14 @@ def load_tasks_document(path: str) -> Tuple[List[Dict[str, Any]], Optional[Dict[
     return (tasks, dict(gc), notes)
 
 
+def _is_nonneg_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool) and val >= 0
+
+
+def _has_overlap(paths_a: Sequence[str], paths_b: Sequence[str]) -> bool:
+    return any(_path_hit(str(a), str(b))[0] for a in paths_a for b in paths_b)
+
+
 def validate_goal_contract(gc: Dict[str, Any]) -> List[str]:
     errs: List[str] = []
     if not isinstance(gc, dict):
@@ -90,10 +98,9 @@ def validate_goal_contract(gc: Dict[str, Any]) -> List[str]:
     if gc.get("schema_version") != SCHEMA_VERSION:
         errs.append("$.schema_version: expected goal_contract.v1")
     rev = gc.get("revision", 1)
-    if not isinstance(rev, int) or isinstance(rev, bool) or rev < 1:
+    if not _is_nonneg_int(rev) or rev < 1:
         errs.append("$.revision: expected integer >= 1")
-    status = gc.get("status", "inferred")
-    if status not in ("inferred", "confirmed"):
+    if gc.get("status", "inferred") not in ("inferred", "confirmed"):
         errs.append("$.status: expected inferred|confirmed")
 
     for k in ("upper_goal", "current_goal"):
@@ -115,37 +122,37 @@ def validate_goal_contract(gc: Dict[str, Any]) -> List[str]:
         else:
             if not _ID_RE.match(str(pm.get("id") or "")):
                 errs.append("$.primary_metric.id: invalid identifier")
-            if pm.get("direction") not in VALID_DIRECTIONS:
-                errs.append("$.primary_metric.direction: expected maximize|minimize")
-            if pm.get("kind") is not None and pm["kind"] not in VALID_KINDS:
-                errs.append("$.primary_metric.kind: invalid kind")
-            if pm.get("target_regime") is not None and pm["target_regime"] not in VALID_REGIMES:
-                errs.append("$.primary_metric.target_regime: invalid regime")
+            for fk, allowed in (
+                ("direction", VALID_DIRECTIONS),
+                ("kind", VALID_KINDS),
+                ("target_regime", VALID_REGIMES),
+            ):
+                if (fk == "direction" or pm.get(fk) is not None) and pm.get(fk) not in allowed:
+                    errs.append(f"$.primary_metric.{fk}: invalid {fk}")
 
     guards = gc.get("non_regression_guardrails")
     seen_g: Set[str] = set()
-    if guards is not None:
-        if not isinstance(guards, list):
-            errs.append("$.non_regression_guardrails: expected list")
-        else:
-            for idx, g in enumerate(guards):
-                if not isinstance(g, dict):
-                    errs.append(f"$.non_regression_guardrails[{idx}]: expected object")
-                    continue
-                gid = str(g.get("id") or "")
-                if not _ID_RE.match(gid) or gid in seen_g:
-                    errs.append(f"$.non_regression_guardrails[{idx}].id: invalid or duplicate '{gid}'")
-                seen_g.add(gid)
-                if g.get("dimension") not in VALID_DIMENSIONS:
-                    errs.append(f"$.non_regression_guardrails[{idx}].dimension: invalid dimension")
-                if g.get("direction") not in VALID_DIRECTIONS:
-                    errs.append(f"$.non_regression_guardrails[{idx}].direction: expected maximize|minimize")
+    if guards is not None and not isinstance(guards, list):
+        errs.append("$.non_regression_guardrails: expected list")
+    elif isinstance(guards, list):
+        for idx, g in enumerate(guards):
+            if not isinstance(g, dict):
+                errs.append(f"$.non_regression_guardrails[{idx}]: expected object")
+                continue
+            gid = str(g.get("id") or "")
+            if not _ID_RE.match(gid) or gid in seen_g:
+                errs.append(f"$.non_regression_guardrails[{idx}].id: invalid or duplicate '{gid}'")
+            seen_g.add(gid)
+            if g.get("dimension") not in VALID_DIMENSIONS:
+                errs.append(f"$.non_regression_guardrails[{idx}].dimension: invalid dimension")
+            if g.get("direction") not in VALID_DIRECTIONS:
+                errs.append(f"$.non_regression_guardrails[{idx}].direction: expected maximize|minimize")
 
     ev = gc.get("evaluation")
     if ev is not None and not isinstance(ev, dict):
         errs.append("$.evaluation: expected object")
     elif isinstance(ev, dict) and ev.get("regimes") is not None:
-        if not isinstance(ev.get("regimes"), dict):
+        if not isinstance(ev["regimes"], dict):
             errs.append("$.evaluation.regimes: expected object")
         else:
             for rname, rcfg in ev["regimes"].items():
@@ -155,11 +162,9 @@ def validate_goal_contract(gc: Dict[str, Any]) -> List[str]:
                     errs.append(f"$.evaluation.regimes.{rname}: expected object")
                     continue
                 for bk in ("touch_budget", "touches_used"):
-                    bv = rcfg.get(bk)
-                    if bv is not None and (not isinstance(bv, int) or isinstance(bv, bool) or bv < 0):
+                    if rcfg.get(bk) is not None and not _is_nonneg_int(rcfg.get(bk)):
                         errs.append(f"$.evaluation.regimes.{rname}.{bk}: expected int >= 0")
-                rn = _norm_p(str(rcfg["ref"])) if rcfg.get("ref") else ""
-                if rn.startswith(("..", "/")):
+                if rcfg.get("ref") and _norm_p(str(rcfg["ref"])).startswith(("..", "/")):
                     errs.append(f"$.evaluation.regimes.{rname}.ref: escaping or absolute path")
     return errs
 
@@ -319,28 +324,17 @@ def evaluate_goodhart_rules(
         bad_claims = [
             tid for tid in claim_ids if str(t_by_id[tid].get("eval_regime") or tgt) not in SEALED_REGIMES
         ]
+        sev_cap = "warn" if lexical_only else "block"
         if tgt in ("train", "dev") or bad_claims:
-            sev = "critical" if bad_claims else "warn"
-            if lexical_only:
-                sev = _cap_severity(sev, "warn")
             _add(
-                "GR03",
-                "DEV_ONLY_OPTIMIZATION",
-                sev,
-                bad_claims,
-                "quality/experience target or claim relies on non-sealed train/dev/validation regime.",
+                "GR03", "DEV_ONLY_OPTIMIZATION", _cap_severity("critical" if bad_claims else "warn", sev_cap),
+                bad_claims, "quality/experience target or claim relies on non-sealed train/dev/validation regime.",
                 key_inputs={"target_regime": tgt, "bad_claims": bad_claims},
             )
         if not any(r in SEALED_REGIMES for r in regimes):
-            sev = "critical" if claim_ids else "warn"
-            if lexical_only:
-                sev = _cap_severity(sev, "warn")
             _add(
-                "GR04",
-                "MISSING_UNSEEN_SPLIT",
-                sev,
-                claim_ids,
-                "evaluation.regimes lacks any sealed regime (unseen_eval/human_blind_panel/prod_canary).",
+                "GR04", "MISSING_UNSEEN_SPLIT", _cap_severity("critical" if claim_ids else "warn", sev_cap),
+                claim_ids, "evaluation.regimes lacks any sealed regime (unseen_eval/human_blind_panel/prod_canary).",
                 key_inputs={"regimes": sorted(regimes.keys())},
             )
 
@@ -499,23 +493,14 @@ def evaluate_goodhart_rules(
     protected_refs = [str(rc.get("ref")) for rc in regimes.values() if rc.get("ref")] + [
         str(g.get("check_ref")) for g in guards if g.get("check_ref")
     ]
-    mutators: Set[str] = set()
-    for tid, t in t_by_id.items():
-        if t.get("eval_use") == "mutate":
-            mutators.add(tid)
-            continue
-        for wp in (t.get("write_scope") or []):
-            if any(_path_hit(str(wp), pr)[0] for pr in protected_refs):
-                mutators.add(tid)
-                break
+    mutators = {
+        tid for tid, t in t_by_id.items()
+        if t.get("eval_use") == "mutate" or _has_overlap(t.get("write_scope") or [], protected_refs)
+    }
     if mutators:
-        affected = sorted(mutators | set(claim_ids))
         _add(
-            "GR11",
-            "EVAL_MUTATION",
-            "warn" if confirmed_ok else "critical",
-            affected,
-            "task mutates evaluation regime or guardrail check_ref.",
+            "GR11", "EVAL_MUTATION", "warn" if confirmed_ok else "critical",
+            sorted(mutators | set(claim_ids)), "task mutates evaluation regime or guardrail check_ref.",
             key_inputs={"mutators": sorted(mutators)},
         )
 
@@ -645,20 +630,15 @@ def harvest_goal_signals(
         entries = sorted(os.listdir(root))[:2000]
     except OSError:
         entries = []
-    for fn in entries:
-        low = fn.lower()
-        if is_sensitive_filename(fn):
-            continue
-        if low.startswith("readme"):
-            anchors.append((fn, 16 * 1024))
-            break
-    for fn in ("AGENTS.md",):
-        if fn in entries and not is_sensitive_filename(fn):
-            anchors.append((fn, 16 * 1024))
-    for fn in entries:
-        if fn.lower().startswith("roadmap") and not is_sensitive_filename(fn):
-            anchors.append((fn, 12 * 1024))
-            break
+    safe_entries = [fn for fn in entries if not is_sensitive_filename(fn)]
+    for match_fn, cap in (
+        (lambda f: f.lower().startswith("readme"), 16 * 1024),
+        (lambda f: f == "AGENTS.md", 16 * 1024),
+        (lambda f: f.lower().startswith("roadmap"), 12 * 1024),
+    ):
+        hit = next((fn for fn in safe_entries if match_fn(fn)), None)
+        if hit:
+            anchors.append((hit, cap))
 
     docs_dir = root / "docs"
     if docs_dir.is_dir() and not os.path.islink(docs_dir):
@@ -746,6 +726,15 @@ def diff_contract_kinds(prev: Dict[str, Any], curr: Dict[str, Any]) -> List[str]
     return sorted(kinds)
 
 
+_PIVOT_ACTIONS: Dict[str, Dict[str, str]] = {
+    "out": {"pending": "drop", "running": "cancel_suggested", "done": "quarantine"},
+    "redirect": {"pending": "replan", "running": "drain_quarantine", "done": "rescore"},
+    "tighten": {"pending": "replan", "running": "keep_reverify", "done": "reverify"},
+    "loosen": {"pending": "replan", "running": "keep", "done": "accept"},
+    "keep": {"pending": "keep", "running": "keep", "done": "accept"},
+}
+
+
 def reconcile_tasks_for_revision(
     task_states: Dict[str, str],
     tasks: Sequence[Dict[str, Any]],
@@ -755,21 +744,14 @@ def reconcile_tasks_for_revision(
     """Pure action recommendations for in-flight v1->v2 contract pivots (never deletes artifacts)."""
     scope_out = list(((curr_contract.get("current_goal") or {}).get("scope") or {}).get("out") or [])
     kset = set(kinds)
+    base_key = next((k for k in ("redirect", "tighten", "loosen") if k in kset), "keep")
     actions: Dict[str, str] = {}
     for t in tasks:
         tid = str(t.get("id") or "")
         st = task_states.get(tid, "pending")
-        hits_out = any(_path_hit(str(wp), str(op))[0] for wp in (t.get("write_scope") or []) for op in scope_out)
-        if hits_out:
-            actions[tid] = {"pending": "drop", "running": "cancel_suggested", "done": "quarantine"}.get(st, "drop")
-        elif "redirect" in kset:
-            actions[tid] = {"pending": "replan", "running": "drain_quarantine", "done": "rescore"}.get(st, "replan")
-        elif "tighten" in kset:
-            actions[tid] = {"pending": "replan", "running": "keep_reverify", "done": "reverify"}.get(st, "replan")
-        elif "loosen" in kset:
-            actions[tid] = {"pending": "replan", "running": "keep", "done": "accept"}.get(st, "replan")
-        else:
-            actions[tid] = {"pending": "keep", "running": "keep", "done": "accept"}.get(st, "keep")
+        key = "out" if _has_overlap(t.get("write_scope") or [], scope_out) else base_key
+        table = _PIVOT_ACTIONS[key]
+        actions[tid] = table.get(st, table["pending"])
     return actions
 
 

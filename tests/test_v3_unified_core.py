@@ -59,8 +59,10 @@ class TestIOSafety(unittest.TestCase):
             self.assertEqual(rep["outcomes_summary"]["invalid_output"], 2)
 
     def test_adaptive_window_gentle_backoff_and_recovery(self) -> None:
+        self.assertEqual(io_s.AdaptiveWindow(8.0, max_limit=10.0).backoff_factor, 0.8)
+        self.assertEqual(si.DEFAULT_BACKOFF_FACTOR, 0.8)
         t = [0.0]
-        win = io_s.AdaptiveWindow(8.0, max_limit=10.0, backoff_factor=0.8, recover_after=3,
+        win = io_s.AdaptiveWindow(8.0, max_limit=10.0, recover_after=3,
                                   cooldown_sec=10.0, clock=lambda: t[0])
         self.assertAlmostEqual(win.record_throttle(), 6.4, places=3)
         # Inside cooldown -> ignored

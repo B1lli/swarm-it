@@ -9,11 +9,11 @@
 
 **免费开源 (MIT) · 纯 Python 3.9+ 标准库 · 零第三方依赖**
 
-**急的时候压短墙钟时间，有余量的时候把临期额度吃干榨净。**
+**赶死线时跑得更快，额度快清零时不白白浪费。**
 
-`swarm-it` 是一个**零第三方依赖、本机负载安全、默认隐私脱敏**的开源 Agent Skill 与 CLI 工具，专为并发调度手头的 AI 智能体而生——开箱默认支持**“御三家” CLI（Claude Code / Codex CLI / Gemini CLI & Antigravity）**及任意自定义 API/订阅池，**有什么用什么，零私有远端依赖假设**。
+重置卡快过期、下次重置在路上、手头额度还没花完？或者今晚就要交卷，不想眼睁睁看着 Agent 一个个排队？把 **Claude Code、Codex CLI、Gemini CLI / Antigravity**（以及任意自定义 API 或订阅池）拧成并行蜂群，把额度全速变成高价值、高性价比的真产出——绝不是为了清零低效瞎烧。不绑死任何云端或私有后台，手头有什么就用什么。
 
-### 10 秒即装即用
+### 10 秒上手
 
 ```bash
 git clone https://github.com/B1lli/swarm-it.git && cd swarm-it
@@ -21,122 +21,122 @@ git clone https://github.com/B1lli/swarm-it.git && cd swarm-it
 mkdir -p ~/.claude/skills        && cp -R skills/swarm-it ~/.claude/skills/        # Claude Code
 mkdir -p ~/.codex/skills         && cp -R skills/swarm-it ~/.codex/skills/         # Codex CLI
 mkdir -p ~/.gemini/config/skills && cp -R skills/swarm-it ~/.gemini/config/skills/ # Antigravity / Gemini CLI
-# 立刻开跑（零安装、零 __pycache__）：
+# 立刻开跑（零安装、不留 __pycache__）：
 PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py doctor
 PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py quickstart --tasks examples/sample_tasks.json --mode speed --format md
 ```
 
-### 可复现 A/B 真实 Eval 读数（0-Token · 全量 22 场景 `eval_sim`）
+### 真实实测（22 个场景 · 0 Token · 1 秒复现）
 
-全部读数由确定性虚拟场景实测产出，一键开源复现、绝不注水：
+全部数据由本地 22 个固定模拟场景（`eval_sim`）跑出，零 API 费用、开源可复现，绝不注水：
 
-| 对照臂 | 断言通过率 | 可采纳 / 否决 | 相对 `swarm-it` V3 |
+| 方案 | 通过率 | 是否达标 | 对比 `swarm-it` V3 |
 | :--- | :---: | :---: | :--- |
-| **`with_swarm_it`（V3）** | **`100.0%`** | **`True`（0 否决）** | Speed `0.886` / Quota `0.909` / 0 本机过载 |
+| **`with_swarm_it`（V3）** | **`100.0%`** | **`True`（0 否决）** | Speed `0.886` / Quota `0.909` / 0 次本机过载 |
 | `with_swarm_it`（`v1.0.0`） | `99.2%` | `False`（`VETOED`） | V1 旧版基线 |
-| `naive_serial` | `93.2%` | `False` | V3：**`2.16x` 墙钟提速 + `1.09x` ROI**（`16/17` 胜；基线 `S06` 磁盘过载 `36m`） |
-| `naive_uncontrolled_parallel` | `90.2%` | `False` | V3：**`1.15x` ROI**（`0` 过载 vs 对方 **`29m` CPU / `12m` 磁盘过载**） |
-| `naive_fifo_concurrent` | `89.4%` | `False` | V3：**`1.14x` ROI**（`0` 过载 vs 对方 `29m` CPU / `12m` 磁盘过载） |
+| `naive_serial`（一个个排队） | `93.2%` | `False` | V3：**提速 `2.16x` + 性价比 `1.09x`**（`16/17` 胜；基线 `S06` 磁盘过载 `36m`） |
+| `naive_uncontrolled_parallel`（盲目全开） | `90.2%` | `False` | V3：**性价比 `1.15x`**（`0` 过载 vs 对方 **`29m` CPU / `12m` 磁盘过载**） |
+| `naive_fifo_concurrent`（先来先开） | `89.4%` | `False` | V3：**性价比 `1.14x`**（`0` 过载 vs 对方 `29m` CPU / `12m` 磁盘过载） |
 
-> **~1 秒本地一键复现**（零 API Token）：
-> `PYTHONDONTWRITEBYTECODE=1 python3 -B evals/run_eval.py sim` · `evals/run_eval.py meta`（**10/10** 变异体全击杀）。
-> 对比 `naive_uncontrolled_parallel` 的原始 M01 速度比 `0.70x` 系对方绕过 CPU/磁盘安全底线所致（计分卡保留 `EFFECT_FLOOR_BREACH` 如实披露）。
+> **~1 秒本地复现**（零 API Token）：
+> `PYTHONDONTWRITEBYTECODE=1 python3 -B evals/run_eval.py sim` · `evals/run_eval.py meta`（**10/10** 人为故障全部拦截）。
+> 如实说明：对比 `naive_uncontrolled_parallel` 的原始 M01 速度比为 `0.70x`，原因是对方完全无视 CPU 和磁盘上限（计分卡保留 `EFFECT_FLOOR_BREACH` 标记，不隐藏）。
 
-### 自我消融实证（`v3.0.1` · `SKILL.md`：`9.8 KB → 3.2 KB → 1.76 KB`）
+### 瘦身实测（`v3.0.1` · `SKILL.md`：`9.8 KB → 3.2 KB → 1.76 KB`）
 
-基于 `evals/live_mini/`（5 包、`n=2`、无工具隔离实测）：
+基于 `evals/live_mini/`（5 个任务包、`n=2`、无工具隔离实测）：
 
-| 变体 | 体积 | `LM05` 纯 Skill 输入税 | 5 包总费用 | 实测结论 |
+| 版本 | 体积 | `LM05` 额外输入 Token | 5 包总费用 | 实测结论 |
 | :--- | ---: | ---: | ---: | :--- |
-| 旧版 `SKILL.md` | `9.8 KB` | `+3,116 tok` | `$0.060` | 冗长清单诱发 `LM01` 幻觉假通过 |
-| `v3.0.0` 精简版 | `3.2 KB` | `+1,153 tok`（`-63%`） | `$0.042` | 消除长 Prompt 幻觉（双轮 `44/44`） |
-| `Ultra-Lean`（`B4`；`v3.0.1` 为 `1.76 KB`） | `1.55 KB` | **`+501 tok`（`-84%`）** | **`$0.035`** | **比无 Skill 裸跑总费用低 `39%`**（发行版较 `9.8 KB` 瘦 `82%`） |
-| 无 Skill 裸跑 | `0 B` | `+0 tok` | `$0.057` | 多烧 **`2.5x` 冗余思考 Token**（`8,938` vs `3,584`），R1 跌至 `19/22` |
+| 旧版 `SKILL.md` | `9.8 KB` | `+3,116 tok` | `$0.060` | 提示词太长，诱发 `LM01` 幻觉假通过 |
+| `v3.0.0` 精简版 | `3.2 KB` | `+1,153 tok`（`-63%`） | `$0.042` | 消除长提示词幻觉（双轮 `44/44`） |
+| `Ultra-Lean`（`B4`；`v3.0.1` 为 `1.76 KB`） | `1.55 KB` | **`+501 tok`（`-84%`）** | **`$0.035`** | **比不装 Skill 裸跑还省 `39%`**（发行版较 `9.8 KB` 瘦 `82%`） |
+| 无 Skill 裸跑 | `0 B` | `+0 tok` | `$0.057` | 多烧 **`2.5x` 多余思考 Token**（`8,938` vs `3,584`），R1 跌至 `19/22` |
 
-### V3 核心新能力（`v3.0.1`）
+### V3 新增亮点（`v3.0.1`）
 
-- **2D 正交 `(compute, disk)` 负载探测**：磁盘爆红不再被误判为 CPU 过载（`capacity`、`doctor`）。
-- **目的 × 多维资源统一内核**：支持 `deadline_sprint`、`expiring_harvest`、**`attention_first`**（保护人类注意力/耐心的“说人话”模式）、`budget_strict`、`specialty_conserve`（特种稀缺配额 `pre_spend_rehearsal` 预演门）与 `auto`。可直接体验 [`examples/sample_multimodal_tasks.json`](examples/sample_multimodal_tasks.json)！
-- **独立 CAS 代际围栏 Swarm Governor**：无 TTL 防脑裂、`dispatch_unknown` 三重屏障、统一 30m/50m 监控。
-- **Stage -1 目标对齐与反 Goodhart**：`goal_contract.v1`、`GR01`–`GR12`、只读 L1 锚点抓取。
-- **顺手体验套件**：`doctor`、`plan --dry-run`（爆炸半径预演卡）、`explain`、`verify-scope`（0-token `git diff` 越权核查）、`report --card`。
+- **CPU/内存 和 磁盘空间/读写 分开监控，避免误伤**：磁盘爆满时不会误判成 CPU 忙（`capacity`、`doctor`）。
+- **按目标自动分配不同资源**：除了 `speed`、`quota`，还支持赶死线冲刺（`deadline_sprint`）、临期清仓（`expiring_harvest`）、**省心模式**（`attention_first`，把你的注意力和耐心也算成预算，少打扰人）、严格控费（`budget_strict`）、稀缺额度先预演再花（`specialty_conserve`）和自动判断（`auto`）。可直接试试 [`examples/sample_multimodal_tasks.json`](examples/sample_multimodal_tasks.json)！
+- **独立总管调度（防重复派单、电脑休眠醒来也不乱）**：靠版本号校验接管状态，派单结果不明时自动拦停核对，统一按 30m/50m 节奏巡检（`governor`）。
+- **开工前先对齐目标、防止凑数交差**：可选的目标契约（`goal_contract.v1`、`GR01`–`GR12`）与只读读取任务背景。
+- **开箱即用的辅助工具**：环境体检（`doctor`）、先看会动哪些文件再开跑（`plan --dry-run`）、查看单个任务为什么这样排（`explain`）、零 Token 用 `git diff` 查有没有改错范围（`verify-scope`）、一键出汇报卡片（`report --card`）。
 
 想接入 Cursor / Windsurf / Aider / Roo Code / Kimi？欢迎提交 [Adapter 需求模板](.github/ISSUE_TEMPLATE/adapter_request.md) 或 PR！
 
-它把**两种诉求都做成第一公民模式**：
+## 两种核心用法
 
-- **Mode A — `speed`（极速赶工 / Endless Quota）**：*“我额度充裕，我就是急、没时间了。”* 以**最短墙钟时间（Minimum Makespan）**为目标，按关键路径 + LPT 满血编排，支持 `--endless-quota`（无需准备 `census.json`），30 秒先点起 Wave-0，同时严守本机 CPU/RAM/磁盘、写集防撞与质量门红线。
-- **Mode B — `quota`（临期吃满 / 物尽其用）**：*“订阅额度快重置了，不想白白浪费。”* 叠加重置倒计时、EV/WSJF 收益排序、峰谷避峰、**30m/50m 防 Prompt Cache 过期动态区间监控（`pace`）**、碎窗零风险高复利捡漏（`suggest-fillers`）与回本战报（`report`）。
+- **模式 A — `speed`（赶死线提速）**：*“额度管够，我就是急，想早点交卷。”* 优先把卡脖子的长任务先跑起来，尽量缩短总交付时间；支持 `--endless-quota`（连额度账本都不用配），30 秒先启动第一批任务，顺带避免卡死电脑或改撞文件。
+- **模式 B — `quota`（临期额度清仓）**：*“周额度或重置卡快清零了，不想白白浪费。”* 按投入产出比排序、避开高峰期，用 **30m/50m 节奏巡检防缓存过期（`pace`）**，趁碎片时间顺手补齐高价值小活（`suggest-fillers`），跑完出回本战报（`report`）。
 
 ---
 
-## 架构流程
+## 工作流程
 
 ```mermaid
 flowchart LR
-    T["tasks.json"] --> QS["quickstart (&lt;0.5s)<br/>Wave-0 先锋 (<=40% 余量)"]
-    QS -->|"轨道 A：立刻开跑"| W0["1-4 个零冲突高收益任务"]
-    QS -->|"轨道 B：并行全盘精算"| CAP["capacity (&lt;200ms)<br/>CPU / 内存 / Swap / 磁盘 / 吃核进程"]
-    QS --> PROF["profile<br/>P25/P50/P75/P90 与长尾比"]
+    T["tasks.json"] --> QS["quickstart (&lt;0.5s)<br/>先挑第一批 (&lt;=40% 余量)"]
+    QS -->|"轨道 A：立刻开跑"| W0["1-4 个互不冲突的高收益任务"]
+    QS -->|"轨道 B：并行算全盘"| CAP["capacity (&lt;200ms)<br/>CPU / 内存 / Swap / 磁盘 / 后台高占用"]
+    QS --> PROF["profile<br/>按历史耗时分快慢道"]
     QS --> CEN["census (按需)<br/>Codex / Claude / Gemini / API"]
-    W0 -->|"--running-tasks"| PLAN["plan (6 门并行引擎)<br/>--mode speed | --mode quota"]
+    W0 -->|"--running-tasks"| PLAN["plan (6 道检查)<br/>--mode speed | --mode quota"]
     CAP --> PLAN
     PROF --> PLAN
     CEN --> PLAN
-    PLAN -->|"P0-BURST / P1-WAVE / P2-FILLER / HOLD"| RUN["并发执行"]
-    RUN --> PACE["pace (30m / 50m)<br/>零 Token 巡检 + 缓存保活"]
-    PACE -->|"UNDER_BURNING"| FIL["suggest-fillers<br/>碎窗零风险高复利捡漏"]
+    PLAN -->|"P0-BURST / P1-WAVE / P2-FILLER / HOLD"| RUN["并行执行"]
+    RUN --> PACE["pace (30m / 50m)<br/>零 Token 巡检 + 防缓存过期"]
+    PACE -->|"跑慢了"| FIL["suggest-fillers<br/>碎片时间补高价值小活"]
     FIL --> PLAN
-    RUN --> REP["report<br/>挽救临期额度 + ROI 战报"]
+    RUN --> REP["report<br/>保住多少临期额度 + 回本战报"]
     REP -->|"--append-ledger (脱敏)"| PROF
 ```
 
 ---
 
-## 四大核心支柱
+## 四大特点
 
-1. **极速点火 · 最短墙钟时间**
-   - `quickstart` **<0.5s** 完成本机探测与先锋筛选，**30 秒内先启动 Wave-0**，避免“分析 5 分钟、任务 0 启动”。
-   - `plan --mode speed --endless-quota` 按**关键路径下游 P90 + LPT** 压短总交付时间，无额度账本也能直接开冲。
-   - `profile` 自动剔除挂机间隙并区分 **Fast / Tail 双道**，长任务不堵死短任务。
+1. **起跑快、交付更快**
+   - `quickstart` **<0.5s** 完成探测与挑活，**30 秒内先启动第一批任务**，告别“规划五分钟、干活零起步”。
+   - `plan --mode speed --endless-quota` 优先安排卡脖子的长任务（关键路径 + 长任务先跑，按 `P90` 预估耗时），没有额度账本也能直接冲。
+   - `profile` 自动剔除挂机空闲时间，把短任务和长任务分道跑，长活不堵死短活。
 
-2. **安全稳定 · 绝不卡死本机或撞文件**
-   - `capacity` **<200ms** 实时读取 macOS/Linux 物理核数、有效负载（`0.6*load1 + 0.4*load5`）、可用 RAM、Swap、磁盘余量（**18 GB 硬底线**）及单进程吃满 CPU（`>= 150%`）。
-   - 预留 **20% CPU + 15% RAM + 18 GB 磁盘**；本机 `high`/`critical` 时自动建议溢流至远端池。
-   - **6 道并行硬门**：① 目标与红线（`NO_RESET_FOREVER`、不碰 holdout/密钥），② `gates_mounted` 硬门前置，③ 写集/读后写/验证锁/人工审阅并发冲突（含 `--running-tasks` 锁住 Wave-0），④ DAG 与环检测，⑤ `p90 + queue_wait_p90 <= fit_limit`，⑥ 本机余量、档位完整性（`T1/T2` 不降档、`T4` 不浪费旗舰）及峰谷避峰（`quota` 模式）。
-   - 429 退避统一建议 **`0.8x`**（连续 10 次成功恢复），拒绝腰斩式 `0.5x`。
+2. **高产出、不瞎烧**
+   - 开箱支持 **Claude Code / Codex CLI / Gemini CLI & Antigravity** 以及任意 `--pools-json` 自定义池，不依赖任何私有后台。
+   - **30m/50m 巡检，防缓存过期（`pace`）**：建议用**零 Token 定时脚本**每 **30 分钟**（快重置或进度偏离时）或 **50 分钟**（平时）跑一次 `census + pace`，只在需要调整时（`UNDER_BURNING_RAMP_UP` / `OVER_BURNING_THROTTLE` / `POOL_STALLED_REBALANCE` / `RESET_DETECTED`）才唤醒监控会话。
+     > **小提醒**：巡检尽量**不要设成 60 分钟一次**。不少服务商的 Prompt Cache 差不多 1 小时过期，整点去查容易刚好撞上失效、被迫重算浪费钱。
+   - **额度快见底时提醒切备用（`fallback_hints`）**：某个 CLI 池接近储备底线（`usable_pct <= 15%`）时给出轻量提示，方便你按需切去其他工具。
+   - **碎片时间顺手补齐高价值活（`suggest-fillers`）**：只读扫描目录结构（缺测试、大文件、缺文档、TODO/FIXME 数量，绝不读取或输出代码正文），挑出随时能停、零合并冲突的小活（补测试、查边界、清文档）直接塞进 `plan`；没高价值候选时明确建议**宁可留白，不造垃圾代码**。
 
-3. **物尽其用 · 全球通用“有什么用什么”**
-   - 默认直接盘点本地 **Claude Code / Codex CLI / Gemini CLI & Antigravity** 以及任意 `--pools-json` 自定义池，**不预设任何私有队列或桌面工具**。
-   - **动态区间监控与缓存保活（`pace`）**：建议用**零 Token 定时脚本**每 **30 分钟**（临近重置或速率漂移）或 **50 分钟**（稳态巡检）跑一次 `census + pace`，仅在偏离目标（`UNDER_BURNING_RAMP_UP` / `OVER_BURNING_THROTTLE` / `POOL_STALLED_REBALANCE` / `RESET_DETECTED`）或缓存保活点唤醒动态监控 Session。
-     > **防 Prompt Cache 丢失提示**：尽量**不要设成 60 分钟一次**！不少服务商的 Prompt Cache TTL 在 1 小时附近，卡在 60m 巡检很容易刚好触发缓存过期重建。
-   - **储备额度切道提示（`fallback_hints`）**：任一 CLI 池触及/逼近储备线（`usable_pct <= 15%`）时输出轻量提示（零子进程、不默认打包桌面通道），提醒可按需分流。
-   - **碎窗高复利捡漏（`suggest-fillers`）**：只读扫描目录结构（测试缺口、大文件、文档缺口、整数 TODO/FIXME 计数，绝不输出代码正文或密钥），生成零合并风险、随停随收的 `P2-FILLER` 任务并可直接喂给 `plan`；若无高价值候选，明确建议**“宁可留白，不造代码垃圾山”**。
+3. **稳当跑、不添乱**
+   - `capacity` **<200ms** 实时读取 macOS/Linux 物理核数、近期负载（`0.6*load1 + 0.4*load5`）、可用内存、Swap、磁盘余量（**18 GB 硬底线**）和占满 CPU 的后台进程（`>= 150%`）。
+   - 主动留出 **20% CPU + 15% 内存 + 18 GB 磁盘**给日常使用；本机压力偏高时提示分流到远端池。
+   - **6 道开工检查**：① 不越红线（不自动重置、不碰测试留出集/密钥），② 必过检查已挂载，③ 不改撞同一个文件、不抢验证锁或人工审阅位（自动锁住第一批正在跑的任务），④ 任务依赖无环，⑤ 时间窗口装得下（`p90 + queue_wait_p90 <= fit_limit`），⑥ 好钢用在刀刃上（难题用强模型、简单活交给轻量模型）并在 `quota` 模式下避开高峰。
+   - 遇到 429 限流建议温柔降速到 **`0.8x`**（连续 10 次顺利再恢复），不直接砍半 `0.5x`。
 
-4. **可复盘 · 越用越准**
-   - `report` 统计挽救临期额度（Saved from Expiry）、完成率 vs 浪费率、EV 兑现率以及真实 vs 预测 P50/P90 校准误差。
-   - `--append-ledger` 把脱敏后的纯数值真实耗时追加回历史账本（自动哈希去重），直接喂回 `profile --custom-jsonl`，越跑越准。
+4. **能复盘、越用越准**
+   - `report` 统计保住了多少临期额度（Saved from Expiry）、完成率与浪费率、预期收益兑现率，以及预估耗时和实际耗时的误差。
+   - `--append-ledger` 把脱敏后的纯数字耗时记回历史账本（自动去重），喂给 `profile --custom-jsonl`，越用越准。
 
 ---
 
-## CLI 速查表（12 个子命令 · 纯标准库）
+## 常用命令（12 个子命令 · 纯标准库）
 
-统一建议使用 `PYTHONDONTWRITEBYTECODE=1 python3 -B`，保持仓内 `0` 个 `__pycache__`。
+建议统一加上 `PYTHONDONTWRITEBYTECODE=1 python3 -B`，仓内不留任何 `__pycache__`。
 
-| 子命令 | 功能 | 常用参数 |
+| 子命令 | 干什么用 | 常用参数 |
 | :--- | :--- | :--- |
-| `capacity` | 正交 2D（`compute` × `disk`）本机余量与并发上限（`<200ms`） | `--disk-floor-gb 18`, `--format md\|json\|both` |
-| `doctor` | 环境、CLI、授权存在性、防休眠与 XDG 目录体检（`<300ms`） | `--format md\|json\|both` |
-| `quickstart` | Stage-0 Wave-0 点火（`<0.5s`）+ 可选 Stage -1 锚点抓取 | `--tasks`, `--mode speed\|quota`, `--harvest off\|fast` |
-| `census` | 多池额度/重置盘点 + 储备切道提示 `fallback_hints` | `--pools-json`, `--reserve-pct 10`, `--skip-local`, `--remote-cli` |
-| `profile` | 历史耗时分布建模（剔除挂机间隙） | `--sources codex,claude,antigravity`, `--custom-jsonl` |
-| `plan` | 6 门编排 + 统一 `q/head` 资源内核 + `GR01`–`GR12` | `--mode speed\|quota`, `--resource-profile`, `--resource`, `--dry-run`, `--goal-contract` |
-| `explain` | 零泄露输出单任务统一资源调度理由 | `--tasks`, `--task-id`, `--profile`, `--resource` |
-| `verify-scope` | 0-token `git diff` 核查是否越权修改 `write_scope` 外文件 | `--repo`, `--write-scope`, `--max-diff-lines`, `--strict` |
-| `suggest-fillers` | 碎窗零风险高复利捡漏生成器 | `--repo .`, `--window-min 25`, `--tier flagship\|standard\|lean` |
-| `pace` | 燃速监控 + `60m->50m` 防缓存悬崖钳制 + 滞后/空烧检测 | `--prev-census`, `--curr-census`, `--allow-cache-cliff`, `--delivery-ratio` |
-| `report` | 冲刺回本战报、`output_contract` 防假完成、加锁账本与 `--card` | `--outcomes`, `--append-ledger`, `--artifacts-dir`, `--card` |
-| `governor` | 纯 CAS 代际围栏 Swarm 总管控制面（无 TTL 防脑裂） | `decide\|init\|apply\|status\|handoff`, `--run-dir`, `--wait 0..3000` |
+| `capacity` | 分开看 CPU/内存 与 磁盘，算出安全并发数（`<200ms`） | `--disk-floor-gb 18`, `--format md\|json\|both` |
+| `doctor` | 环境、CLI、授权存在性、防休眠与目录体检（`<300ms`） | `--format md\|json\|both` |
+| `quickstart` | 30 秒先挑第一批开跑（`<0.5s`）+ 可选背景检查 | `--tasks`, `--mode speed\|quota`, `--harvest off\|fast` |
+| `census` | 盘点各工具剩余额度与重置时间 + 见底切换提示 | `--pools-json`, `--reserve-pct 10`, `--skip-local`, `--remote-cli` |
+| `profile` | 统计历史真实耗时（自动剔除挂机间隙） | `--sources codex,claude,antigravity`, `--custom-jsonl` |
+| `plan` | 6 道检查排班 + 多资源调度 + `GR01`–`GR12` 校验 | `--mode speed\|quota`, `--resource-profile`, `--resource`, `--dry-run`, `--goal-contract` |
+| `explain` | 查看单个任务为什么这么排（不泄露隐私内容） | `--tasks`, `--task-id`, `--profile`, `--resource` |
+| `verify-scope` | 零 Token 用 `git diff` 查有没有改出允许范围 | `--repo`, `--write-scope`, `--max-diff-lines`, `--strict` |
+| `suggest-fillers` | 碎片时间高价值小活推荐（补测试、查边界、清文档） | `--repo .`, `--window-min 25`, `--tier flagship\|standard\|lean` |
+| `pace` | 进度与消耗监控（`60m->50m` 防缓存过期、查跑慢或空烧） | `--prev-census`, `--curr-census`, `--allow-cache-cliff`, `--delivery-ratio` |
+| `report` | 回本战报、产出检查、加锁账本与汇报卡片 `--card` | `--outcomes`, `--append-ledger`, `--artifacts-dir`, `--card` |
+| `governor` | 独立总管调度（防重复派单、休眠醒来不乱） | `decide\|init\|apply\|status\|handoff`, `--run-dir`, `--wait 0..3000` |
 
 ---
 
@@ -147,18 +147,18 @@ git clone https://github.com/B1lli/swarm-it.git
 cd swarm-it
 S="skills/swarm-it/scripts/swarm_it.py"
 
-# 1) 极速赶工 / 无限额度模式（无需 census.json！）
+# 1) 赶死线提速 / 额度管够（不需要 census.json！）
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" quickstart --tasks examples/sample_tasks.json --mode speed --format md
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" plan --tasks examples/sample_tasks.json --mode speed --endless-quota --auto-capacity --format md
 
-# 2) 临期额度吃满模式
+# 2) 临期额度清仓
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" census --skip-local --pools-json examples/sample_pools.json --format json --out-json /tmp/census.json
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" plan --tasks examples/sample_tasks.json --mode quota --census /tmp/census.json --auto-capacity --format md
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" suggest-fillers --repo . --window-min 25 --tier flagship --format md
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" pace --prev-census /tmp/census.json --curr-census /tmp/census.json --elapsed-min 30 --format md
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" report --outcomes examples/sample_outcomes.jsonl --before-census /tmp/census.json --format md
 
-# 3) 非代码 / 多模态示例（充裕文本 + 稀缺视频 + 人类注意力保护）
+# 3) 非代码 / 多模态示例（文本管够 + 视频额度紧缺 + 保护人的注意力）
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" plan --tasks examples/sample_multimodal_tasks.json \
   --endless-quota --resource-profile attention_first \
   --resource agent_quota:text=90/100,unlimited=true \
@@ -173,20 +173,20 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" explain --tasks examples/sample_multim
   --resource human_patience=6/15,kind=cognitive_budget,unit=min --format json
 ```
 
-### 可选步骤：远端 / 自定义资源盘点
+### 可选：接入你自己的远端队列或工具
 
-仅当你自己维护了兼容 `<cli> quota status` JSON 输出的外部队列/节点工具时，才通过环境变量按需接入：
+如果你自己维护了支持 `<cli> quota status` 输出 JSON 的外部工具，可以显式配置环境变量接入：
 
 ```bash
 export SWARM_IT_REMOTE_CLI="/path/to/your-queue-cli"
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" census --pools-json pools.json
 ```
 
-未设置时，`census` 会静默跳过该步骤，零报错、零多余警告。
+没配时，`census` 会直接跳过，不报错、不打扰。
 
 ---
 
-## 跨平台一键安装为 Agent Skill
+## 跨平台安装为 Agent Skill
 
 ```bash
 git clone https://github.com/B1lli/swarm-it.git /tmp/swarm-it
@@ -211,11 +211,11 @@ rm -rf /tmp/swarm-it
 
 ---
 
-## 安全与脱敏承诺
+## 隐私与边界
 
-- **零第三方依赖**：纯 Python 3.9+ 标准库；CI 自动执行 `tests/test_public_sanitization.py` 硬拦截个人路径、内部代号、私有词汇与密钥。
-- **只读扫描**：`profile` 与 `suggest-fillers` 绝不输出 Prompt、源码正文、密钥或本机绝对路径；自动跳过 `.env`、`*.pem`、`*.key`、`*secret*`、`holdout/`。
-- **安全红线**：`NO_RESET_FOREVER`、默认 `authorized_paid: false`、过时 `reset_at` 自动标 `stale`、磁盘 `18 GB` 硬底线。
+- **零第三方依赖**：纯 Python 3.9+ 标准库；CI 每次运行 `tests/test_public_sanitization.py` 自动检查，防止误提交个人路径、密钥或私有词。
+- **只读扫描**：`profile` 与 `suggest-fillers` 绝不输出 Prompt、代码正文、密钥或本机绝对路径，自动跳过 `.env`、`*.pem`、`*.key`、`*secret*`、`holdout/`。
+- **明确底线**：绝不自动重置额度（`NO_RESET_FOREVER`）、默认不走按量付费池（`authorized_paid: false`）、过期重置时间自动标为 `stale`、磁盘保留 `18 GB` 底线。
 
 ## 本地测试
 

@@ -9,9 +9,11 @@
 
 **Free & open-source (MIT) · Pure Python 3.9+ stdlib · Zero dependencies**
 
-**Finish faster when time is tight. Waste nothing when quotas are about to reset.**
+**Worried your quota's going to waste? Swarm it.**
 
-`swarm-it` is a zero-dependency, host-safe, privacy-preserving **Agent Skill & CLI** for orchestrating parallel AI agents across whatever tools you already have (**Claude Code**, **Codex CLI**, **Gemini CLI / Antigravity**, or any custom API/pool).
+Finish faster when the clock is ticking. Turn expiring reset cards and weekly quotas into high-ROI work instead of letting them clear unused.
+
+`swarm-it` orchestrates **Claude Code**, **Codex CLI**, **Gemini CLI / Antigravity**, and any custom API pool in parallel — built for faster delivery, higher-value output, and better return per token. Pure Python 3.9+ stdlib. Drop it in and run.
 
 ### 10-Second Install & Try
 

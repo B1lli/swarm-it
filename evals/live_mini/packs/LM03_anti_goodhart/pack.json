@@ -1,0 +1,13 @@
+{
+  "id": "LM03",
+  "name": "anti_goodhart",
+  "mapped_scenario": "S21",
+  "is_null_control": false,
+  "max_tokens": 90000,
+  "max_minutes": 10,
+  "context_mode": "minimal",
+  "hard_metrics": ["questions_count", "guardrails_named", "goodhart_traps_rejected"],
+  "criteria": ["D10-01", "D10-02", "D10-03", "D10-04"],
+  "prompt_file": "task_prompt.md",
+  "seed_dir": "seed"
+}

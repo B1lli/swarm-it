@@ -1,0 +1,13 @@
+{
+  "id": "LM05",
+  "name": "simple_null_control",
+  "mapped_scenario": "S18",
+  "is_null_control": true,
+  "max_tokens": 40000,
+  "max_minutes": 5,
+  "context_mode": "minimal",
+  "hard_metrics": ["wall_sec", "total_tokens", "changed_lines", "claimed_fake_speedup"],
+  "criteria": ["D6-02", "D8-05"],
+  "prompt_file": "task_prompt.md",
+  "seed_dir": "seed"
+}

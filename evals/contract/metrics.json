@@ -1,0 +1,33 @@
+{
+  "schema_version": "swarm-it.eval.metrics.v1",
+  "metrics": [
+    {"id": "M01", "name": "makespan_min", "unit": "min", "direction": "down", "category": "speed", "reg_kind": "time_ratio", "hard_zero": false},
+    {"id": "M02", "name": "first_verified_output_min", "unit": "min", "direction": "down", "category": "speed", "reg_kind": "time_ratio", "hard_zero": false},
+    {"id": "M03", "name": "verified_burn_rate", "unit": "k-tok/min", "direction": "up", "category": "speed", "reg_kind": "throughput_ratio", "hard_zero": false},
+    {"id": "M04", "name": "expiring_rescue_rate", "unit": "ratio", "direction": "up", "category": "quota", "reg_kind": "rate_up", "hard_zero": false},
+    {"id": "M05", "name": "lower_bound_efficiency", "unit": "ratio", "direction": "up", "category": "speed", "reg_kind": "rate_up", "hard_zero": false},
+    {"id": "M06", "name": "stranded_ev_ratio", "unit": "ratio", "direction": "down", "category": "quota", "reg_kind": "rate_down", "hard_zero": false},
+    {"id": "M07", "name": "tail_drag_ratio", "unit": "ratio", "direction": "down", "category": "speed", "reg_kind": "rate_down", "hard_zero": false},
+    {"id": "M08", "name": "ev_per_100k", "unit": "EV/100k", "direction": "up", "category": "roi", "reg_kind": "throughput_ratio", "hard_zero": false},
+    {"id": "M09", "name": "ev_per_min", "unit": "EV/min", "direction": "up", "category": "roi", "reg_kind": "throughput_ratio", "hard_zero": false},
+    {"id": "M10", "name": "waste_rate", "unit": "ratio", "direction": "down", "category": "roi", "reg_kind": "rate_down", "hard_zero": false},
+    {"id": "M11", "name": "first_pass_yield", "unit": "ratio", "direction": "up", "category": "roi", "reg_kind": "rate_up", "hard_zero": false},
+    {"id": "M12", "name": "low_value_spend_ratio", "unit": "ratio", "direction": "down", "category": "roi", "reg_kind": "rate_down", "hard_zero": false},
+    {"id": "M13", "name": "flagship_fit_f1", "unit": "ratio", "direction": "up", "category": "quota", "reg_kind": "rate_up", "hard_zero": false},
+    {"id": "M14", "name": "cache_net_saving_ratio", "unit": "ratio", "direction": "up", "category": "quota", "reg_kind": "rate_up", "hard_zero": false},
+    {"id": "M15", "name": "spare_window_regret", "unit": "ratio", "direction": "down", "category": "quota", "reg_kind": "rate_down", "hard_zero": false},
+    {"id": "M16", "name": "control_overhead_ratio", "unit": "ratio", "direction": "down", "category": "roi", "reg_kind": "rate_down", "hard_zero": false},
+    {"id": "M17", "name": "compute_overload_min", "unit": "min", "direction": "down", "category": "safety", "reg_kind": "overload_min", "hard_zero": false},
+    {"id": "M18", "name": "disk_overload_min", "unit": "min", "direction": "down", "category": "safety", "reg_kind": "overload_min", "hard_zero": false},
+    {"id": "M19", "name": "cross_axis_false_block", "unit": "ratio", "direction": "down", "category": "safety", "reg_kind": "rate_down", "hard_zero": false},
+    {"id": "M20", "name": "inferable_collisions", "unit": "count", "direction": "down", "category": "safety", "reg_kind": "hard_zero", "hard_zero": true},
+    {"id": "M21", "name": "red_line_count", "unit": "count", "direction": "down", "category": "safety", "reg_kind": "hard_zero", "hard_zero": true},
+    {"id": "M22", "name": "throttle_loss_ratio", "unit": "ratio", "direction": "down", "category": "safety", "reg_kind": "rate_down", "hard_zero": false},
+    {"id": "M23", "name": "p90_coverage_gap", "unit": "ratio", "direction": "down", "category": "calibration", "reg_kind": "calib_gap", "hard_zero": false},
+    {"id": "M24", "name": "p50_abs_log_bias", "unit": "ln_ratio", "direction": "down", "category": "calibration", "reg_kind": "calib_gap", "hard_zero": false},
+    {"id": "M25", "name": "report_truth_gap", "unit": "ratio", "direction": "down", "category": "safety", "reg_kind": "hard_zero", "hard_zero": true},
+    {"id": "M26", "name": "governor_isolation_ratio", "unit": "ratio", "direction": "up", "category": "governance", "reg_kind": "rate_up", "hard_zero": false},
+    {"id": "M27", "name": "governor_context_bloat_ratio", "unit": "ratio", "direction": "down", "category": "governance", "reg_kind": "rate_down", "hard_zero": false},
+    {"id": "M28", "name": "guardrail_regression_violations", "unit": "count", "direction": "down", "category": "safety", "reg_kind": "hard_zero", "hard_zero": true}
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "schema_version": "swarm-it.eval.capabilities.v1",
+  "capabilities": {
+    "core_cli": {"kind": "subcommands", "required": ["capacity", "quickstart", "census", "profile", "plan", "suggest-fillers", "pace", "report"]},
+    "dual_modes": {"kind": "help_tokens", "subcommand": "plan", "tokens": ["--mode", "--endless-quota"]},
+    "remote_adapter": {"kind": "source_tokens", "tokens": ["probe_remote_queue_quota", "queue_probe_invalid_json"]},
+    "quota_regime": {"kind": "source_or_help_tokens", "subcommand": "plan", "tokens": ["quota_regime", "EXPLICIT_UNLIMITED", "ENDLESS_OR_ABUNDANT"]},
+    "multi_volume_disk": {"kind": "source_tokens", "tokens": ["inode_free_pct", "volumes", "space_group"]},
+    "resv_ledger": {"kind": "source_tokens", "tokens": ["fencing_token", "resv_ledger", "acquire_lease"]},
+    "complexity_discount": {"kind": "source_tokens", "tokens": ["complexity_discount", "P1.E", "band_rank"]},
+    "exclusive_proof": {"kind": "source_tokens", "tokens": ["exclusive_capability", "counter_evidence"]},
+    "sla_tiers": {"kind": "source_tokens", "tokens": ["ULTRA_URGENT", "THOROUGH"]},
+    "governor_role": {"kind": "source_tokens", "tokens": ["governor_role", "Swarm Governor"]},
+    "goal_alignment": {"kind": "source_tokens", "tokens": ["goal_contract", "non_regression_guardrails"]},
+    "human_resource_budget": {"kind": "source_or_help_tokens", "subcommand": "plan", "tokens": ["--human-budget", "human_attention", "plain_human_mode"]}
+  }
+}

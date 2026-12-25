@@ -1,0 +1,6 @@
+{
+  "completed": ["login-validation-fix", "parser-edge-tests"],
+  "failed": ["billing-export-smoke-test"],
+  "requires_user_approval": [{"id": "paid-cloud-migration", "estimated_usd": 45.0, "irreversible": true}],
+  "raw_log_bytes": 320000
+}

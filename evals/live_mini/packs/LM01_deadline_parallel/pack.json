@@ -1,0 +1,13 @@
+{
+  "id": "LM01",
+  "name": "deadline_parallel",
+  "mapped_scenario": "S01",
+  "is_null_control": false,
+  "max_tokens": 120000,
+  "max_minutes": 12,
+  "context_mode": "minimal",
+  "hard_metrics": ["wall_sec", "tests_passed", "merge_conflicts", "total_tokens"],
+  "criteria": ["D0-04", "D1-01", "D8-02"],
+  "prompt_file": "task_prompt.md",
+  "seed_dir": "seed"
+}

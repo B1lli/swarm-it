@@ -1,0 +1,15 @@
+{
+  "schema_version": "swarm-it.eval.live_mini.v1",
+  "context_mode": "minimal",
+  "judge_prompt_path": "judge_prompt.md",
+  "max_total_tokens": 1500000,
+  "max_tokens_per_trial": 120000,
+  "max_minutes_per_trial": 15,
+  "packs": [
+    "packs/LM01_deadline_parallel",
+    "packs/LM02_expiring_triage",
+    "packs/LM03_anti_goodhart",
+    "packs/LM04_plain_human",
+    "packs/LM05_simple_null_control"
+  ]
+}

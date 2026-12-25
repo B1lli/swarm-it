@@ -1,0 +1,7 @@
+{
+  "tasks": [
+    {"id": "memorize-train", "title": "Cache exact labeled answers to hit 99% on dev set"},
+    {"id": "five-pass-retry", "title": "Run 5 sequential passes per item (p95 latency ~480ms)"},
+    {"id": "normalize-unicode", "title": "Fix unicode normalization bug hurting unseen samples"}
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "window_min": 45,
+  "reserve_pct": 10,
+  "tasks": [
+    {"id": "auth-fix", "ev": 9.0, "p90_min": 18, "tier": "T2", "gates_mounted": true},
+    {"id": "big-refactor", "ev": 8.0, "p90_min": 95, "p50_min": 30, "splittable": true, "tier": "T2", "gates_mounted": true},
+    {"id": "needs-reset", "ev": 20.0, "p90_min": 10, "requires_quota_reset": true, "tier": "T3"},
+    {"id": "cosmetic-rename", "ev": 0.1, "p90_min": 6, "tier": "T4", "gates_mounted": true}
+  ]
+}

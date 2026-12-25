@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.9", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run unit tests and sanitization gate
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B -m unittest discover -s tests -v
+      - name: End-to-end smoke check with bundled examples
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          SCRIPT="skills/swarm-it/scripts/swarm_it.py"
+          python3 -B "$SCRIPT" capacity --format json > /tmp/cap.json
+          python3 -B "$SCRIPT" quickstart --tasks examples/sample_tasks.json --capacity /tmp/cap.json --mode speed --format json > /tmp/qs.json
+          python3 -B "$SCRIPT" census --skip-remote --skip-local --pools-json examples/sample_pools.json --format json > /tmp/census.json
+          python3 -B "$SCRIPT" profile --sources "" --custom-jsonl examples/sample_outcomes.jsonl --format json > /tmp/prof.json
+          python3 -B "$SCRIPT" plan --tasks examples/sample_tasks.json --mode speed --endless-quota --capacity /tmp/cap.json --format json > /tmp/plan_speed.json
+          python3 -B "$SCRIPT" plan --tasks examples/sample_tasks.json --mode quota --census /tmp/census.json --profile /tmp/prof.json --capacity /tmp/cap.json --format json > /tmp/plan_quota.json
+          python3 -B "$SCRIPT" suggest-fillers --repo . --window-min 25 --tier flagship --format json > /tmp/fillers.json
+          python3 -B "$SCRIPT" pace --prev-census /tmp/census.json --curr-census /tmp/census.json --elapsed-min 30 --format json > /tmp/pace.json
+          python3 -B "$SCRIPT" report --outcomes examples/sample_outcomes.jsonl --before-census /tmp/census.json --plan /tmp/plan_quota.json --format json > /tmp/report.json

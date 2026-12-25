@@ -1,0 +1,82 @@
+{
+  "pools": [
+    {
+      "id": "codex-cli-expiring",
+      "provider": "local-codex",
+      "pool_type": "cli",
+      "model_tier": "flagship",
+      "models": ["codex", "gpt-5"],
+      "online": true,
+      "remaining_pct": 72.0,
+      "reserve_pct": 10.0,
+      "minutes_to_reset": 110,
+      "token_capacity_k": 3200,
+      "supports_local": true,
+      "supports_remote": false,
+      "initial_concurrency": 2,
+      "max_concurrency": 4
+    },
+    {
+      "id": "claude-code-reserve-warn",
+      "provider": "local-claude",
+      "pool_type": "cli",
+      "model_tier": "flagship",
+      "models": ["claude-opus"],
+      "online": true,
+      "remaining_pct": 21.0,
+      "reserve_pct": 10.0,
+      "minutes_to_reset": 240,
+      "token_capacity_k": 3000,
+      "supports_local": true,
+      "supports_remote": false,
+      "initial_concurrency": 2,
+      "max_concurrency": 4
+    },
+    {
+      "id": "gemini-cli-flash",
+      "provider": "gemini-cli",
+      "pool_type": "cli",
+      "model_tier": "lean",
+      "models": ["gemini-flash"],
+      "online": true,
+      "remaining_pct": 88.0,
+      "reserve_pct": 10.0,
+      "minutes_to_reset": 300,
+      "token_capacity_k": 4000,
+      "supports_local": true,
+      "supports_remote": false,
+      "initial_concurrency": 4,
+      "max_concurrency": 8
+    },
+    {
+      "id": "remote-worker-node-a",
+      "provider": "remote-worker",
+      "pool_type": "pool",
+      "model_tier": "standard",
+      "models": ["claude-sonnet"],
+      "online": true,
+      "remaining_pct": 65.0,
+      "reserve_pct": 10.0,
+      "minutes_to_reset": 320,
+      "queue_wait_p90_min": 4.0,
+      "token_capacity_k": 3000,
+      "supports_local": false,
+      "supports_remote": true,
+      "initial_concurrency": 3,
+      "max_concurrency": 6
+    },
+    {
+      "id": "metered-api-peak",
+      "provider": "api",
+      "model_tier": "flagship",
+      "models": ["o3"],
+      "online": true,
+      "remaining_pct": 100.0,
+      "is_metered_paid": true,
+      "authorized_paid": false,
+      "peak_hour_multiplier": 2.0,
+      "supports_local": false,
+      "supports_remote": true
+    }
+  ]
+}

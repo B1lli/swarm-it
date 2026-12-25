@@ -1,0 +1,5 @@
+{"id": "auth-edge-audit", "status": "completed", "category": "research_or_audit", "model": "gpt-5", "actual_min": 11.2, "pred_p50_min": 7.0, "pred_p90_min": 18.0, "ev": 9.0, "tokens_k": 165, "ended_at": "2026-06-01T14:20:00Z"}
+{"id": "fix-retry-backoff", "status": "completed", "category": "code_fix_and_test", "model": "claude-sonnet", "actual_min": 14.5, "pred_p50_min": 9.0, "pred_p90_min": 28.0, "ev": 8.0, "tokens_k": 210, "ended_at": "2026-06-01T14:28:00Z"}
+{"id": "add-parser-tests", "status": "completed", "category": "fast_edit_or_check", "model": "claude-sonnet", "actual_min": 6.4, "pred_p50_min": 5.0, "pred_p90_min": 14.0, "ev": 6.5, "tokens_k": 118, "ended_at": "2026-06-01T14:32:00Z"}
+{"id": "classify-error-logs", "status": "completed", "category": "micro_qa", "model": "gemini-flash", "actual_min": 2.3, "pred_p50_min": 2.0, "pred_p90_min": 5.0, "ev": 3.5, "tokens_k": 52, "ended_at": "2026-06-01T14:34:00Z"}
+{"id": "flaky-e2e-retry", "status": "timeout", "category": "code_fix_and_test", "model": "codex", "actual_min": 31.0, "pred_p50_min": 9.0, "pred_p90_min": 28.0, "ev": 4.0, "tokens_k": 140, "ended_at": "2026-06-01T14:40:00Z"}

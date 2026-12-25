@@ -1,0 +1,201 @@
+# swarm-it
+
+> [English](README.md) · [简体中文](README.zh-CN.md)
+
+[![CI](https://github.com/B1lli/swarm-it/actions/workflows/ci.yml/badge.svg)](https://github.com/B1lli/swarm-it/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB.svg)](https://www.python.org/)
+[![Dependencies: Zero](https://img.shields.io/badge/dependencies-zero%20stdlib%20only-brightgreen.svg)]()
+
+**Finish faster when time is tight. Waste nothing when quotas are about to reset.**
+
+`swarm-it` is a zero-dependency, host-safe, privacy-preserving **Agent Skill & CLI** for orchestrating parallel AI coding agents across whatever tools you already have (**Claude Code**, **Codex CLI**, **Gemini CLI / Antigravity**, or any custom API/pool).
+
+It treats **two goals as first-class citizens**:
+
+- **Mode A — `speed` (Deadline / Endless Quota)**: *“I have plenty of quota and zero time.”* Minimize wall-clock **makespan** with critical-path + LPT scheduling, `--endless-quota` (no `census.json` needed), 30-second Wave-0 ignition, host CPU/RAM/disk guardrails, and write-scope collision protection.
+- **Mode B — `quota` (Expiring Quota Harvest)**: *“My weekly/5-hour quota resets soon.”* Maximize verified ROI before reset with EV/WSJF ranking, peak-hour avoidance, **30m/50m prompt-cache-safe dynamic pacing (`pace`)**, spare-window zero-risk fillers (`suggest-fillers`), and a self-calibrating ROI report (`report`).
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    T["tasks.json"] --> QS["quickstart (&lt;0.5s)<br/>Wave-0 Vanguard (<=40% host)"]
+    QS -->|"Track A: Launch NOW"| W0["1-4 Safe Parallel Tasks"]
+    QS -->|"Track B: Parallel Deep Analysis"| CAP["capacity (&lt;200ms)<br/>CPU / RAM / Swap / Disk / Hogs"]
+    QS --> PROF["profile<br/>P25/P50/P75/P90 &amp; Tail"]
+    QS --> CEN["census (optional)<br/>Codex / Claude / Gemini / APIs"]
+    W0 -->|"--running-tasks"| PLAN["plan (6-Gate Engine)<br/>--mode speed | --mode quota"]
+    CAP --> PLAN
+    PROF --> PLAN
+    CEN --> PLAN
+    PLAN -->|"P0-BURST / P1-WAVE / P2-FILLER / HOLD"| RUN["Execute in Parallel"]
+    RUN --> PACE["pace (30m / 50m)<br/>Zero-token drift + cache keepalive"]
+    PACE -->|"UNDER_BURNING"| FIL["suggest-fillers<br/>Zero-risk spare-window tasks"]
+    FIL --> PLAN
+    RUN --> REP["report<br/>Saved from expiry + EV ROI"]
+    REP -->|"--append-ledger (sanitized)"| PROF
+```
+
+---
+
+## Why `swarm-it`? Four Pillars
+
+1. **Fast Ignition & Shortest Makespan**
+   - `quickstart` runs in **<0.5s** so Wave-0 vanguard tasks start moving in **30 seconds** while full profiling and planning run in parallel.
+   - `plan --mode speed --endless-quota` packs tasks by **critical-path downstream P90** + **LPT** to crush wall-clock delivery time — no quota ledger required.
+   - Empirical `profile` separates **Fast** vs **Tail** lanes (`P90/P50`) so slow tasks never starve fast ones.
+
+2. **Safe & Stable (Zero Thrashing, Zero Collisions)**
+   - `capacity` probes macOS & Linux physical CPU cores, effective load (`0.6*load1 + 0.4*load5`), usable RAM, swap pressure, free disk (`18 GB` hard floor), and CPU hogs (`>= 150%`) in **<200ms**.
+   - Reserves **20% CPU + 15% RAM + 18 GB disk**; auto-recommends remote overflow when pressure is `high` or `critical`.
+   - **6 parallel gates**: (G1) goal & red lines (`NO_RESET_FOREVER`, no holdout/secret access), (G2) `gates_mounted`, (G3) write-scope / read-after-write / verify locks / human-review caps (including `--running-tasks`), (G4) DAG & cycle detection, (G5) `p90 + queue_wait_p90 <= fit_limit`, (G6) host headroom, tier integrity (`T1`/`T2` flagship-only, `T4` prefers `lean`), and peak-hour avoidance (`quota` mode).
+   - Recommends **`0.8x` backoff** on 429 (recover after 10 clean calls) — never a cliff `0.5x` drop.
+
+3. **Maximum Value Before Reset ("Use What You Have")**
+   - Works out of the box with **Claude Code**, **Codex CLI**, **Gemini CLI / Antigravity**, and any custom pools via `--pools-json`. **Zero proprietary daemons or desktop tools required.**
+   - **Dynamic interval pacing (`pace`)**: Run `census` + `pace` on a **30-minute or 50-minute zero-token timer** and wake a monitor session only on drift (`UNDER_BURNING_RAMP_UP`, `OVER_BURNING_THROTTLE`, `POOL_STALLED_REBALANCE`, `RESET_DETECTED`) or cache keepalive.
+     > **Prompt-Cache Tip**: Avoid polling every **60 minutes**. Many providers expire prompt caches at the 1-hour mark; checking at **30m or 50m** keeps hot caches alive instead of triggering expensive full rebuilds.
+   - **Reserve-floor fallback hints**: When any CLI pool reaches or nears its reserve floor (`<= 15%` usable), `census` emits a lightweight advisory (zero subprocesses) without forcing any bundled channel.
+   - **Spare-window fillers (`suggest-fillers`)**: Read-only structural scan (untested modules, large files, doc gaps, integer TODO/FIXME counts — zero code bodies or secrets emitted) generates stop-anytime `P2-FILLER` tasks directly feedable into `plan`. If nothing high-value fits, it explicitly advises **leaving quota unspent rather than generating code bloat**.
+
+4. **Measured ROI & Self-Calibrating Estimates**
+   - `report` computes **Saved from Expiry**, completion vs waste rate, EV realization, token waste rate, and actual vs predicted P50/P90 calibration error.
+   - `--append-ledger` appends deduplicated, sanitized numeric duration records back into `profile --custom-jsonl` so every sprint makes future predictions tighter.
+
+---
+
+## CLI Cheat Sheet (8 Subcommands, Pure Stdlib)
+
+Always run with `PYTHONDONTWRITEBYTECODE=1 python3 -B` to keep repositories free of `__pycache__`.
+
+| Subcommand | Purpose | Key Flags |
+| :--- | :--- | :--- |
+| `capacity` | Live host CPU/RAM/swap/disk headroom & safe concurrency (`<200ms`) | `--disk-floor-gb 18`, `--format md\|json\|both` |
+| `quickstart` | Stage-0 Wave-0 vanguard picker (`<0.5s`) + parallel Track B commands | `--tasks`, `--mode speed\|quota`, `--max-wave0 4` |
+| `census` | Multi-pool quota/reset inventory + reserve `fallback_hints` | `--pools-json`, `--reserve-pct 10`, `--skip-local`, `--remote-cli` (optional) |
+| `profile` | Read-only historical duration profiler (strips idle gaps) | `--sources codex,claude,antigravity`, `--custom-jsonl`, `--idle-gap-sec 1800` |
+| `plan` | 6-gate parallel planner (`P0-BURST`/`P1-WAVE`/`P2-FILLER`/`HOLD`) | `--mode speed\|quota`, `--endless-quota`, `--auto-capacity`, `--running-tasks` |
+| `suggest-fillers` | Read-only spare-window zero-risk high-compounding task generator | `--repo .`, `--window-min 25`, `--tier flagship\|standard\|lean`, `--structure-only` |
+| `pace` | Zero-token burn-rate drift monitor & 30m/50m prompt-cache keepalive | `--prev-census`, `--curr-census`, `--cache-keepalive-min 50` |
+| `report` | Sprint ROI report + idempotent sanitized duration ledger | `--outcomes`, `--before-census`, `--after-census`, `--plan`, `--append-ledger` |
+
+---
+
+## Quick Start
+
+```bash
+git clone https://github.com/B1lli/swarm-it.git
+cd swarm-it
+S="skills/swarm-it/scripts/swarm_it.py"
+
+# 1) Deadline / endless-quota speed sprint (zero census required!)
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" quickstart --tasks examples/sample_tasks.json --mode speed --format md
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" plan --tasks examples/sample_tasks.json --mode speed --endless-quota --auto-capacity --format md
+
+# 2) Expiring quota harvest workflow
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" census --skip-local --pools-json examples/sample_pools.json --format json --out-json /tmp/census.json
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" plan --tasks examples/sample_tasks.json --mode quota --census /tmp/census.json --auto-capacity --format md
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" suggest-fillers --repo . --window-min 25 --tier flagship --format md
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" pace --prev-census /tmp/census.json --curr-census /tmp/census.json --elapsed-min 30 --format md
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" report --outcomes examples/sample_outcomes.jsonl --before-census /tmp/census.json --format md
+```
+
+### Optional: Remote / Custom Resource Inventory
+
+If you run your own external worker queue or fleet CLI that outputs JSON on `<cli> quota status`, opt in explicitly:
+
+```bash
+export SWARM_IT_REMOTE_CLI="/path/to/your-queue-cli"
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" census --pools-json pools.json
+```
+
+When unset, `census` skips it silently with zero errors or warnings.
+
+---
+
+## Sample Output (`examples/`)
+
+<details>
+<summary><code>plan --mode speed --endless-quota --auto-capacity</code></summary>
+
+```markdown
+# Swarm Execution Plan
+
+- Mode: **`SPEED`** (endless quota: `True`) | Critical path P90: **130.0m**
+- Horizon: **unbounded** (`unbounded_speed_sprint`)
+- Tasks: **8** total -> `P0-BURST` **5** | `P1-WAVE` **1** | `P2-FILLER` **0** | `HOLD` **2**
+- Lanes: Fast **3** | Tail **3** (`0.8x` backoff on 429)
+
+| Bucket | Wave.Sub | Task | Tier | Pool | WS | Lane | P50/P90 (m) | Fit | ROI | Est % |
+| :--- | :---: | :--- | :---: | :--- | :---: | :---: | :---: | :--- | ---: | ---: |
+| `P0-BURST` | `0.0` | `long-schema-migration` | `T2` | `unlimited-flagship` | `inherit` | `tail` | 40.0/130.0 | `FIT` | 0.075 | 0.0% |
+| `P0-BURST` | `0.0` | `fix-retry-backoff` | `T3` | `unlimited-standard` | `inherit` | `tail` | 9.0/28.0 | `FIT` | 0.6144 | 0.0% |
+| `P0-BURST` | `0.0` | `auth-edge-audit` | `T2` | `unlimited-flagship` | `inherit` | `tail` | 7.0/18.0 | `FIT` | 1.0944 | 0.0% |
+| `P0-BURST` | `0.0` | `add-parser-tests` | `T3` | `unlimited-standard` | `inherit` | `fast` | 5.0/14.0 | `FIT` | 0.5816 | 0.0% |
+| `P0-BURST` | `0.0` | `classify-error-logs` | `T4` | `unlimited-lean` | `inherit` | `fast` | 2.0/5.0 | `FIT` | 0.72 | 0.0% |
+| `P1-WAVE` | `1.0` | `write-retry-docs` | `T4` | `unlimited-lean` | `inherit` | `fast` | 2.0/6.0 | `FIT` | 0.45 | 0.0% |
+```
+
+</details>
+
+<details>
+<summary><code>report --outcomes examples/sample_outcomes.jsonl</code></summary>
+
+```markdown
+# Swarm-It Sprint ROI Report
+
+- Completion rate: **80.0%** (`4/5`) | Waste rate: **20.0%** (failed `0`, timeout `1`, aborted `0`)
+- EV realization: **87.1%** (`27.0` delivered / `4.0` wasted) | Token waste rate: **20.4%** (`140.0k` wasted / `545.0k` completed)
+- Samples: **4** | P50 MAE: `2.85m` (bias `+2.85m`, MAPE `41.0%`) | P90 coverage: **100.0%** (overruns: `0`) | Verdict: **`well_calibrated`**
+```
+
+</details>
+
+---
+
+## Install as an Agent Skill
+
+Copy `skills/swarm-it` into your agent's skills directory (works across macOS & Linux):
+
+```bash
+# Clone once
+git clone https://github.com/B1lli/swarm-it.git /tmp/swarm-it
+
+# Antigravity
+mkdir -p ~/.gemini/config/skills && cp -R /tmp/swarm-it/skills/swarm-it ~/.gemini/config/skills/
+
+# Claude Code
+mkdir -p ~/.claude/skills && cp -R /tmp/swarm-it/skills/swarm-it ~/.claude/skills/
+
+# Codex CLI
+mkdir -p ~/.codex/skills && cp -R /tmp/swarm-it/skills/swarm-it ~/.codex/skills/
+
+# Gemini CLI
+mkdir -p ~/.gemini/skills && cp -R /tmp/swarm-it/skills/swarm-it ~/.gemini/skills/
+
+# OpenClaw
+mkdir -p ~/.openclaw/skills && cp -R /tmp/swarm-it/skills/swarm-it ~/.openclaw/skills/
+
+rm -rf /tmp/swarm-it
+```
+
+---
+
+## Safety & Privacy Guarantees
+
+- **Zero third-party dependencies**: Pure Python 3.9+ stdlib (`tests/test_public_sanitization.py` enforces clean public hygiene on every CI run).
+- **Read-only local scanning**: `profile` and `suggest-fillers` never emit prompts, source code bodies, credentials, or raw home paths. Sensitive files (`.env`, `*.pem`, `*.key`, `*secret*`, `holdout/`) are skipped automatically.
+- **Hard red lines**: `NO_RESET_FOREVER`, `authorized_paid: false` by default, `stale` reset detection, and `18 GB` disk floor.
+
+## Testing
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -v
+```
+
+## License
+
+[MIT](LICENSE) © 2026 B1lli

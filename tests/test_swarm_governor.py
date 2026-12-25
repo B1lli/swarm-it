@@ -196,6 +196,119 @@ class TestSwarmGovernor(unittest.TestCase):
                 self.assertNotIn("token", k.lower())
                 self.assertNotIn("key", k.lower())
 
+    def test_p0_5_tombstone_batch_paused_handoff_and_terminal_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            rd = str(pathlib.Path(td) / "run_p05")
+            f1 = gov.gov_init(rd, {"goal": "P0-5 checks"}, now_ts=1000)["fence"]
+            gov.gov_apply(rd, f1, [
+                {"type": "task", "id": "t1", "writes": ["a.py"], "claim": "wrapper"},
+                {"type": "task", "id": "t2", "writes": ["b.py"], "deps": ["t1"]},
+            ], now_ts=1001)
+            # Dependency guard blocks t2 before t1 is done
+            with self.assertRaises(gov.GovError) as dep_ctx:
+                gov.gov_apply(rd, f1, [{"type": "dispatch", "task": "t2"}], now_ts=1002)
+            self.assertEqual(dep_ctx.exception.code, gov.EXIT_GUARD)
+
+            d1 = gov.gov_apply(rd, f1, [{"type": "dispatch", "task": "t1"}], now_ts=1002)["results"][0]["dispatch_id"]
+            gov.gov_apply(rd, f1, [{"type": "ack", "dispatch_id": d1, "result": "unknown"}], now_ts=1003)
+
+            # Failed batch must not leave void tombstone deadlock on disk
+            with self.assertRaises(gov.GovError) as bad_b:
+                gov.gov_apply(rd, f1, [
+                    {"type": "reconcile", "dispatch_id": d1},
+                    {"type": "transition", "to": "CLOSED"},
+                ], now_ts=1004)
+            self.assertEqual(bad_b.exception.code, gov.EXIT_GUARD)
+            self.assertFalse((pathlib.Path(rd) / "attempts" / d1 / "void").exists())
+            rec_ok = gov.gov_apply(rd, f1, [{"type": "reconcile", "dispatch_id": d1}], now_ts=1005)
+            self.assertEqual(rec_ok["results"][0]["resolution"], "void_tombstone")
+
+            # Terminal attempt guards & no overwrite of tasks with attempts
+            d1b = gov.gov_apply(rd, f1, [{"type": "dispatch", "task": "t1"}], now_ts=1006)["results"][0]["dispatch_id"]
+            gov.gov_apply(rd, f1, [
+                {"type": "ack", "dispatch_id": d1b, "result": "active"},
+                {"type": "report", "dispatch_id": d1b, "report": {
+                    "schema": gov.REPORT_SCHEMA, "dispatch_id": d1b, "outcome": "done", "summary": "ok",
+                }},
+            ], now_ts=1007)
+            with self.assertRaises(gov.GovError):
+                gov.gov_apply(rd, f1, [{"type": "ack", "dispatch_id": d1b, "result": "active"}], now_ts=1008)
+            with self.assertRaises(gov.GovError):
+                gov.gov_apply(rd, f1, [{"type": "report", "dispatch_id": d1b, "report": {
+                    "schema": gov.REPORT_SCHEMA, "dispatch_id": d1b, "outcome": "failed", "summary": "no",
+                }}], now_ts=1008)
+            with self.assertRaises(gov.GovError):
+                gov.gov_apply(rd, f1, [{"type": "task", "id": "t1", "writes": ["z.py"]}], now_ts=1008)
+
+            # RAMPING -> PAUSED -> handoff -> accept preserves transition back to RAMPING
+            gov.gov_apply(rd, f1, [
+                {"type": "transition", "to": "WAVE0_IGNITED"},
+                {"type": "set", "field": "plan_digest", "value": "dig1"},
+                {"type": "transition", "to": "RAMPING"},
+                {"type": "transition", "to": "PAUSED"},
+            ], now_ts=1009)
+            with self.assertRaises(gov.GovError) as dis_p:
+                gov.gov_apply(rd, f1, [{"type": "dispatch", "task": "t2"}], now_ts=1010)
+            self.assertEqual(dis_p.exception.code, gov.EXIT_GUARD)
+            gov.gov_handoff(rd, fence=f1, now_ts=1011)
+            f2 = gov.gov_handoff(rd, accept_epoch=1, now_ts=1012)["fence"]
+            res_r = gov.gov_apply(rd, f2, [{"type": "transition", "to": "RAMPING"}], now_ts=1013)
+            self.assertEqual(res_r["status"], "RAMPING")
+
+            # Dispatch rejected in DRAINING / ABORTED
+            gov.gov_apply(rd, f2, [{"type": "transition", "to": "DRAINING"}], now_ts=1014)
+            with self.assertRaises(gov.GovError):
+                gov.gov_apply(rd, f2, [{"type": "dispatch", "task": "t2"}], now_ts=1015)
+            gov.gov_apply(rd, f2, [{"type": "transition", "to": "ABORTED"}], now_ts=1016)
+            with self.assertRaises(gov.GovError):
+                gov.gov_apply(rd, f2, [{"type": "dispatch", "task": "t2"}], now_ts=1017)
+
+    def test_p0_6_collisions_symlink_secrets_and_handoff_cap(self) -> None:
+        self.assertTrue(gov.writes_collide("repo1:src/a", "src/a"))
+        self.assertTrue(gov.writes_collide("src/a", "src/x/../a"))
+        self.assertTrue(gov.writes_collide("src/**", "src/a.py"))
+
+        with tempfile.TemporaryDirectory() as td:
+            # Dangling symlink rejected by gov_init
+            dang = pathlib.Path(td) / "dangling"
+            dang.symlink_to(pathlib.Path(td) / "nowhere")
+            with self.assertRaises(gov.GovError) as dg:
+                gov.gov_init(str(dang), {"goal": "x"})
+            self.assertEqual(dg.exception.code, gov.EXIT_GUARD)
+
+            rd = str(pathlib.Path(td) / "run_p06")
+            f1 = gov.gov_init(rd, {"goal": "P0-6 checks"}, now_ts=1000)["fence"]
+            gov.gov_apply(rd, f1, [{"type": "task", "id": "t1", "writes": ["a.py"]}], now_ts=1001)
+            did = gov.gov_apply(rd, f1, [{"type": "dispatch", "task": "t1"}], now_ts=1002)["results"][0]["dispatch_id"]
+            gov.gov_apply(rd, f1, [{"type": "ack", "dispatch_id": did, "result": "unknown"}], now_ts=1003)
+
+            # Symlinked report.json rejected cleanly
+            att_dir = pathlib.Path(rd) / "attempts" / did
+            att_dir.mkdir(parents=True)
+            real_big = pathlib.Path(td) / "huge.json"
+            real_big.write_text("9" * 10000, encoding="utf-8")
+            (att_dir / "report.json").symlink_to(real_big)
+            with self.assertRaises(gov.GovError) as sym_ctx:
+                gov.gov_apply(rd, f1, [{"type": "reconcile", "dispatch_id": did}], now_ts=1004)
+            self.assertEqual(sym_ctx.exception.code, gov.EXIT_BAD_INPUT)
+
+            # Secret tokens rejected by _validate_report (assembled to keep repo clean)
+            for tok in ("gh" + "p_" + "a" * 20, "s" + "k-" + "b" * 24):
+                with self.assertRaises(gov.GovError):
+                    gov._validate_report(
+                        {"schema": gov.REPORT_SCHEMA, "dispatch_id": did, "outcome": "done", "summary": tok}, did
+                    )
+
+            # render_handoff_md strictly <= 4096 B with huge CJK task_ids and 600 emojis
+            st_big = {
+                "run_id": "r" * 200, "epoch": 1, "rev": 1, "status": "RAMPING", "lang": "zh-CN",
+                "goal": "\U0001f680" * 600,
+                "tasks": {f"中{i}" * 200: {"state": "open"} for i in range(5)},
+                "attempts": {f"d{i}": {"task": f"中{i}" * 200, "n": 1, "state": "active"} for i in range(5)},
+                "notes": [{"kind": "next", "text": "x" * 300} for _ in range(10)],
+            }
+            self.assertLessEqual(len(gov.render_handoff_md(st_big).encode("utf-8")), gov.MAX_HANDOFF_BYTES)
+
 
 if __name__ == "__main__":
     unittest.main()

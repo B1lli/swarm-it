@@ -514,42 +514,6 @@ def compute_machine_capacity(
     if ps.get("cpu_hogs"):
         reasons.append(f"cpu_hogs_detected:{len(ps['cpu_hogs'])}")
 
-    if disk_free_gb < disk_floor_gb or avail_ram_gb < 2.5 or swap_used_gb >= 6.0 or load_per_core >= 1.6:
-        pressure = "critical"
-    elif avail_ram_gb < 4.5 or swap_used_gb >= 2.0 or load_per_core >= 1.1 or disk_free_gb < (disk_floor_gb + 7.0):
-        pressure = "high"
-    elif avail_ram_gb < 7.0 or load_per_core >= 0.7:
-        pressure = "moderate"
-    else:
-        pressure = "healthy"
-
-    safe_workers: Dict[str, int] = {}
-    for wclass, req in WORKLOAD_PROFILES.items():
-        if wclass == "remote_offload":
-            safe_workers[wclass] = 16 if pressure == "critical" else 30
-            continue
-        if pressure == "critical":
-            safe_workers[wclass] = 0
-            continue
-        cpu_cap = int(math.floor(usable_cpu / req["cpu_cores"])) if req["cpu_cores"] > 0 else 0
-        ram_cap = int(math.floor(usable_ram / req["ram_gb"])) if req["ram_gb"] > 0 else 0
-        dsk_cap = int(math.floor(usable_disk / req["disk_gb"])) if req["disk_gb"] > 0 else 0
-        cap = max(0, min(cpu_cap, ram_cap, dsk_cap))
-        if pressure == "high":
-            cap = min(cap, 2 if wclass == "llm_io" else (1 if wclass == "code_edit" else 0))
-        safe_workers[wclass] = cap
-
-    if pressure == "critical":
-        wave0_local = 0
-    elif pressure == "high":
-        wave0_local = min(1, safe_workers["llm_io"])
-    else:
-        wave0_local = min(
-            wave0_max,
-            max(1 if safe_workers["llm_io"] >= 1 else 0, int(math.floor(safe_workers["llm_io"] * wave0_ratio))),
-        )
-
-    remote_overflow = pressure in ("high", "critical") or safe_workers["code_edit"] <= 1
     eff_vols = list(volumes) if volumes else [
         {"role": "workspace", "free_gb": disk_free_gb,
          "total_gb": max(disk_free_gb * 2.0, 100.0), "floor_gb": disk_floor_gb}
@@ -569,6 +533,51 @@ def compute_machine_capacity(
         io_stress=io_stress,
         io_mode=io_mode,
     )
+    allowed_2d = cap_2d["allowed_tiers"]
+    disk_crit = cap_2d["disk"]["level"] == "critical"
+
+    if disk_free_gb < disk_floor_gb or avail_ram_gb < 2.5 or swap_used_gb >= 6.0 or load_per_core >= 1.6:
+        pressure = "critical"
+    elif avail_ram_gb < 4.5 or swap_used_gb >= 2.0 or load_per_core >= 1.1 or disk_free_gb < (disk_floor_gb + 7.0):
+        pressure = "high"
+    elif avail_ram_gb < 7.0 or load_per_core >= 0.7:
+        pressure = "moderate"
+    else:
+        pressure = "healthy"
+
+    safe_workers: Dict[str, int] = {}
+    for wclass, req in WORKLOAD_PROFILES.items():
+        if wclass == "remote_offload":
+            safe_workers[wclass] = min(16 if pressure == "critical" else 30, int(allowed_2d["C0"]))
+            continue
+        if pressure == "critical":
+            safe_workers[wclass] = 0
+            continue
+        cpu_cap = int(math.floor(usable_cpu / req["cpu_cores"])) if req["cpu_cores"] > 0 else 0
+        ram_cap = int(math.floor(usable_ram / req["ram_gb"])) if req["ram_gb"] > 0 else 0
+        dsk_cap = int(math.floor(usable_disk / req["disk_gb"])) if req["disk_gb"] > 0 else 0
+        cap = max(0, min(cpu_cap, ram_cap, dsk_cap))
+        if pressure == "high":
+            cap = min(cap, 2 if wclass == "llm_io" else (1 if wclass == "code_edit" else 0))
+        if wclass == "heavy_build":
+            cap = min(cap, int(allowed_2d["C2"]), int(allowed_2d["D2"]))
+        elif wclass == "code_edit":
+            cap = min(cap, int(allowed_2d["C1"]), int(allowed_2d["D2"] if disk_crit else allowed_2d["D1"]))
+        elif wclass == "llm_io":
+            cap = min(cap, int(allowed_2d["D0"]))
+        safe_workers[wclass] = cap
+
+    if pressure == "critical":
+        wave0_local = 0
+    elif pressure == "high":
+        wave0_local = min(1, safe_workers["llm_io"])
+    else:
+        wave0_local = min(
+            wave0_max,
+            max(1 if safe_workers["llm_io"] >= 1 else 0, int(math.floor(safe_workers["llm_io"] * wave0_ratio))),
+        )
+
+    remote_overflow = pressure in ("high", "critical") or safe_workers["code_edit"] <= 1
 
     return {
         "schema_version": "swarm-it.capacity.v1",
@@ -2198,7 +2207,7 @@ def run_plan(
     profile: Optional[Dict[str, Any]] = None,
     capacity: Optional[Dict[str, Any]] = None,
     running_task_ids: Sequence[str] = (),
-    mode: str = "quota",
+    mode: Optional[str] = None,
     endless_quota: bool = False,
     window_min: Optional[float] = None,
     reserve_buffer_ratio: float = DEFAULT_BUFFER_RATIO,
@@ -2208,10 +2217,11 @@ def run_plan(
     profile_name: Optional[str] = None,
     extra_resources: Sequence[Any] = (),
 ) -> Dict[str, Any]:
-    eff_mode = "speed" if str(mode).lower().strip() == "speed" else "quota"
+    eff_mode_in = mode.lower().strip() if mode else None
+    eff_mode = "speed" if eff_mode_in == "speed" else "quota"
     # Validate explicit --profile vs --mode compatibility upfront (raises ValueError on conflict)
     if profile_name and profile_name != "auto":
-        _rk.resolve_profile(profile_name, mode, [], tasks_raw)
+        _rk.resolve_profile(profile_name, eff_mode_in, [], tasks_raw)
     goal_eval = _ga.evaluate_goodhart_rules(tasks_raw, goal_contract)
     warnings: List[str] = []
     running_set: Set[str] = {str(x).strip() for x in running_task_ids if str(x).strip()}
@@ -2321,9 +2331,10 @@ def run_plan(
             return task_q
         return max(task_q, min(compat_q))
 
-    # Gate 5: Duration resolution & window fit (p90 + queue_wait_p90 <= fit_limit)
+    # Gate 5: Duration resolution & window fit (split-horizon per compatible pool when window_min unset)
     dur_info: Dict[str, Dict[str, Any]] = {}
     fit_info: Dict[str, Dict[str, Any]] = {}
+    keep_ratio = max(0.05, 1.0 - reserve_buffer_ratio)
     for t in tasks:
         tid = t["id"]
         di = _resolve_duration(t, profile)
@@ -2332,21 +2343,93 @@ def run_plan(
         dur_info[tid] = di
         total_p90 = di["p90_min"] + q_wait
         total_p50 = di["p50_min"] + q_wait
+        t_fit = fit_limit_min
+        if window_min is None and enforce_window and not endless_quota and eligible_pools:
+            allowed_t = set(TIER_ALLOWED_POOL_TIERS.get(t["tier"], ("standard", "flagship")))
+            need_loc = bool(t.get("requires_local_workspace", False))
+            compat_r = [
+                float(p["minutes_to_reset"]) for p in eligible_pools
+                if p.get("model_tier") in allowed_t
+                and (not need_loc or p.get("supports_local", False))
+                and isinstance(p.get("minutes_to_reset"), (int, float))
+            ]
+            if compat_r:
+                t_fit = round(max(compat_r) * keep_ratio, 2)
         splittable = bool(t.get("splittable", False))
-        if not enforce_window or total_p90 <= fit_limit_min:
-            util = (total_p90 / fit_limit_min) if (enforce_window and fit_limit_min > 0) else 0.0
+        if not enforce_window or total_p90 <= t_fit:
+            util = (total_p90 / t_fit) if (enforce_window and t_fit > 0) else 0.0
             fit_info[tid] = {"window_fit": "FIT", "fit_score": round(1.0 + 0.2 * min(1.0, util), 3)}
-        elif splittable and total_p50 <= fit_limit_min:
-            chunks = max(2, int(math.ceil(di["p90_min"] / max(1.0, (fit_limit_min - q_wait) * 0.8))))
+        elif splittable and total_p50 <= t_fit:
+            chunks = max(2, int(math.ceil(di["p90_min"] / max(1.0, (t_fit - q_wait) * 0.8))))
             fit_info[tid] = {
                 "window_fit": "SPLIT_REQUIRED",
                 "fit_score": 0.75,
                 "suggested_chunks": chunks,
-                "max_chunk_min": round(max(1.0, (fit_limit_min - q_wait) * 0.8), 1),
+                "max_chunk_min": round(max(1.0, (t_fit - q_wait) * 0.8), 1),
             }
         else:
             fit_info[tid] = {"window_fit": "EXCEEDS_WINDOW", "fit_score": 0.0}
             hold_reasons.setdefault(tid, "tail_exceeds_reset_window")
+
+    # Unified multi-dimensional resource kernel admission (runs BEFORE pool allocation)
+    uni_resources: List[_rk.Res] = []
+    for p in eligible_pools:
+        rst_m = p.get("minutes_to_reset")
+        rem_raw, res_raw = p.get("remaining_pct"), p.get("reserve_pct")
+        uni_resources.append(
+            _rk.Res(
+                id=f"agent_quota:{p['id']}",
+                kind="renewable_rate",
+                unit="%",
+                have=float(rem_raw) if rem_raw is not None else 100.0,
+                cap=100.0,
+                hard_floor=float(res_raw) if res_raw is not None else DEFAULT_RESERVE_PCT,
+                forecast=0.0,
+                reset_in=float(rst_m) * 60.0 if isinstance(rst_m, (int, float)) else float("inf"),
+                window=21600.0,
+                unlimited=bool(endless_quota and p.get("source") == "virtual_endless"),
+            )
+        )
+    if enforce_window:
+        uni_resources.append(
+            _rk.Res(
+                id="wall_clock",
+                kind="deadline_window",
+                unit="sec",
+                have=horizon_min * 60.0,
+                cap=max(horizon_min * 60.0, 3600.0),
+                hard_floor=0.0,
+                forecast=round(max((dur_info[t["id"]]["p90_min"] for t in tasks), default=0.0) * 60.0, 1),
+            )
+        )
+    if capacity and isinstance(capacity.get("headroom"), dict):
+        uni_resources.append(
+            _rk.Res(
+                id="compute:cpu",
+                kind="capacity_gauge",
+                unit="cores",
+                have=float(capacity["headroom"].get("usable_cpu_cores", 0.0)),
+                cap=max(1.0, float(capacity["host"].get("cpu_cores", 1))),
+                hard_floor=0.0,
+                forecast=0.0,
+            )
+        )
+    uni_resources.extend(extra_resources)
+    uni_tasks = [
+        {**t, "allow_p4": True}
+        if (not t.get("assertions") and not t.get("allow_p4") and float(t.get("ev", 1.0)) >= 1.5
+            and float(t.get("goal_alignment", 1.0)) >= goal_min)
+        else t
+        for t in tasks
+    ]
+    rk_mode = eff_mode_in if profile_name else (eff_mode_in or eff_mode)
+    uni_res = _rk.evaluate_unified_plan(
+        uni_tasks, uni_resources, explicit_profile=profile_name, mode=rk_mode,
+    )
+    uni_by_id = {d["id"]: d for d in uni_res["decisions"]}
+    for tid, ud in uni_by_id.items():
+        if not ud["run"] and tid not in running_set:
+            hold_reasons.setdefault(tid, ud["blocked_by"][0] if ud["blocked_by"] else "unified_kernel_hold")
 
     # Gate 4: DAG cycle & missing upstream check
     for tid in sorted(_find_cycle_nodes([t["id"] for t in tasks], deps_map)):
@@ -2532,7 +2615,8 @@ def run_plan(
         urgency = float(t.get("urgency", 1.0))
         prefer_remote = bool(host_pressure in ("high", "critical") and not need_local)
 
-        candidates: List[Tuple[Tuple[int, int, int, int, float, float, float], str, float]] = []
+        pref_pool = (uni_by_id.get(t["id"]) or {}).get("option")
+        candidates: List[Tuple[Tuple[int, int, int, int, int, float, float, float], str, float]] = []
         for pid, st in pool_state.items():
             p = st["pool"]
             ptier = p.get("model_tier", "standard")
@@ -2542,7 +2626,12 @@ def run_plan(
                 continue
             rst = p.get("minutes_to_reset")
             q_wait = max(task_q, float(p.get("queue_wait_p90_min", 0.0) or 0.0))
-            if enforce_window and (req_exec_min + q_wait) > fit_limit_min:
+            p_fit = (
+                fit_limit_min
+                if window_min is not None
+                else (float(rst) * keep_ratio if isinstance(rst, (int, float)) else fit_limit_min)
+            )
+            if enforce_window and (req_exec_min + q_wait) > p_fit:
                 continue
             if not endless_quota and isinstance(rst, (int, float)) and rst < (req_exec_min + q_wait):
                 continue
@@ -2563,6 +2652,7 @@ def run_plan(
             else:
                 peak_penalty = 1 if (price_mult > 1.0 and urgency < 1.5) else 0
             remote_pref = 0 if (not prefer_remote or (p.get("supports_remote") and not p.get("supports_local"))) else 1
+            opt_pref = 0 if (pref_pool and pid == pref_pool) else 1
             tier_pref = allowed.index(ptier)
             slot_pref = 0 if (not is_first_burst or st["slots_used"] < st["slots_limit"]) else 1
             exp_key = (
@@ -2572,12 +2662,13 @@ def run_plan(
             )
             if eff_mode == "speed":
                 candidates.append(
-                    ((remote_pref, slot_pref, q_wait, tier_pref, -st["budget_pct"], 0.0, 0.0), pid, est_pct)
+                    ((opt_pref, remote_pref, slot_pref, q_wait, tier_pref, -st["budget_pct"], 0.0, 0.0), pid, est_pct)
                 )
             else:
                 candidates.append(
                     (
-                        (remote_pref, peak_penalty, tier_pref, slot_pref, price_mult, exp_key, -st["budget_pct"]),
+                        (opt_pref, remote_pref, peak_penalty, tier_pref, slot_pref,
+                         price_mult, exp_key, -st["budget_pct"]),
                         pid,
                         est_pct,
                     )
@@ -2709,57 +2800,6 @@ def run_plan(
     buckets = collections.Counter(p["bucket"] for p in planned_tasks)
     buckets["HOLD"] = len(held_tasks)
 
-    # Synthesize unified multi-dimensional resources and evaluate profile/directives/bands
-    uni_resources: List[_rk.Res] = []
-    for p in eligible_pools:
-        rst_m = p.get("minutes_to_reset")
-        uni_resources.append(
-            _rk.Res(
-                id=f"agent_quota:{p['id']}",
-                kind="renewable_rate",
-                unit="%",
-                have=float(p.get("remaining_pct", 100.0) or 100.0),
-                cap=100.0,
-                hard_floor=float(p.get("reserve_pct", DEFAULT_RESERVE_PCT) or DEFAULT_RESERVE_PCT),
-                forecast=0.0,
-                reset_in=float(rst_m) * 60.0 if isinstance(rst_m, (int, float)) else float("inf"),
-                window=21600.0,
-                unlimited=bool(endless_quota and p.get("source") == "virtual_endless"),
-            )
-        )
-    if enforce_window:
-        uni_resources.append(
-            _rk.Res(
-                id="wall_clock",
-                kind="deadline_window",
-                unit="sec",
-                have=horizon_min * 60.0,
-                cap=max(horizon_min * 60.0, 3600.0),
-                hard_floor=0.0,
-                forecast=round(max(cp_cache.values(), default=0.0) * 60.0, 1),
-            )
-        )
-    if capacity and isinstance(capacity.get("headroom"), dict):
-        hr = capacity["headroom"]
-        uni_resources.append(
-            _rk.Res(
-                id="compute:cpu",
-                kind="capacity_gauge",
-                unit="cores",
-                have=float(hr.get("usable_cpu_cores", 0.0)),
-                cap=max(1.0, float(capacity["host"].get("cpu_cores", 1))),
-                hard_floor=0.0,
-                forecast=0.0,
-            )
-        )
-    uni_resources.extend(extra_resources)
-    uni_res = _rk.evaluate_unified_plan(
-        tasks,
-        uni_resources,
-        explicit_profile=profile_name,
-        mode=None if (profile_name and profile_name != "auto") else eff_mode,
-    )
-    uni_by_id = {d["id"]: d for d in uni_res["decisions"]}
     for pt in planned_tasks:
         ud = uni_by_id.get(pt["id"])
         if ud:
@@ -3827,7 +3867,9 @@ def run_report(
             verdict = "insufficient_samples"
         elif cov < 80.0:
             verdict = "underestimated_p90"
-        elif cov > 97.0 and n >= 5:
+        elif n < 10:
+            verdict = "insufficient_samples"
+        elif cov > 97.0:
             verdict = "overly_conservative"
         else:
             verdict = "well_calibrated"
@@ -4062,7 +4104,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument(
         "--mode",
         choices=("speed", "quota"),
-        default="quota",
+        default=None,
         help="Optimization mode: 'speed' (min makespan) or 'quota' (expiring harvest).",
     )
     p_plan.add_argument(
@@ -4220,6 +4262,20 @@ def _dispatch_governor_cli(args: argparse.Namespace) -> int:
     return _gov.EXIT_BAD_INPUT
 
 
+def _load_gc_sidecar(path_str: Optional[str], inline: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not path_str:
+        return inline
+    gc = _io.read_json_strict(path_str)
+    errs = _ga.validate_goal_contract(gc) if isinstance(gc, dict) else ["$: expected object"]
+    if errs:
+        raise ValueError("invalid goal_contract: " + "; ".join(errs))
+    return gc
+
+
+def _read_opt_json(path_str: Optional[str]) -> Optional[Dict[str, Any]]:
+    return _io.read_json_strict(path_str) if path_str else None
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     if args.cmd == "capacity":
@@ -4235,11 +4291,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if args.cmd == "quickstart":
-        tasks, gc_inline, _ = load_tasks_with_contract(args.tasks)
-        gc_use = (
-            _io.read_json_strict(args.goal_contract) if args.goal_contract else gc_inline
-        )
-        cap_data = json.loads(pathlib.Path(args.capacity).read_text(encoding="utf-8")) if args.capacity else None
+        try:
+            tasks, gc_inline, _ = load_tasks_with_contract(args.tasks)
+            gc_use = _load_gc_sidecar(args.goal_contract, gc_inline)
+            cap_data = _read_opt_json(args.capacity)
+        except (OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         data = run_quickstart(
             tasks,
             capacity=cap_data,
@@ -4286,21 +4344,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.cmd == "plan":
         try:
             tasks, gc_inline, _ = load_tasks_with_contract(args.tasks)
-            gc_use = _io.read_json_strict(args.goal_contract) if args.goal_contract else gc_inline
+            gc_use = _load_gc_sidecar(args.goal_contract, gc_inline)
             extra_res = [_rk.parse_resource_spec(s) for s in args.resource]
-        except ValueError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 2
-        census_data = json.loads(pathlib.Path(args.census).read_text(encoding="utf-8")) if args.census else None
-        profile_data = json.loads(pathlib.Path(args.profile).read_text(encoding="utf-8")) if args.profile else None
-        if args.capacity:
-            cap_data = json.loads(pathlib.Path(args.capacity).read_text(encoding="utf-8"))
-        elif args.auto_capacity:
-            cap_data = probe_machine_capacity()
-        else:
-            cap_data = None
-        running_ids = [s.strip() for s in args.running_tasks.split(",") if s.strip()]
-        try:
+            census_data = _read_opt_json(args.census)
+            profile_data = _read_opt_json(args.profile)
+            cap_data = _read_opt_json(args.capacity) if args.capacity else (
+                probe_machine_capacity() if args.auto_capacity else None
+            )
+            running_ids = [s.strip() for s in args.running_tasks.split(",") if s.strip()]
             data = run_plan(
                 tasks,
                 census=census_data,
@@ -4317,7 +4368,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 profile_name=args.resource_profile,
                 extra_resources=extra_res,
             )
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
         md_out = _ops.render_dry_run_card(data) if args.dry_run else render_plan_md(data)
@@ -4342,8 +4393,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if args.cmd == "pace":
-        prev_data = json.loads(pathlib.Path(args.prev_census).read_text(encoding="utf-8"))
-        curr_data = json.loads(pathlib.Path(args.curr_census).read_text(encoding="utf-8"))
+        try:
+            prev_data = _io.read_json_strict(args.prev_census)
+            curr_data = _io.read_json_strict(args.curr_census)
+        except (OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         data = run_pace(
             prev_data,
             curr_data,
@@ -4357,14 +4412,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if args.cmd == "report":
-        outcomes = _load_jsonl_dicts(args.outcomes)
-        before_data = (
-            json.loads(pathlib.Path(args.before_census).read_text(encoding="utf-8")) if args.before_census else None
-        )
-        after_data = (
-            json.loads(pathlib.Path(args.after_census).read_text(encoding="utf-8")) if args.after_census else None
-        )
-        plan_data = json.loads(pathlib.Path(args.plan).read_text(encoding="utf-8")) if args.plan else None
+        try:
+            outcomes = _load_jsonl_dicts(args.outcomes)
+            before_data = _read_opt_json(args.before_census)
+            after_data = _read_opt_json(args.after_census)
+            plan_data = _read_opt_json(args.plan)
+        except (OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         now_ts = parse_ts(args.now_iso) if args.now_iso else None
         data = run_report(
             outcomes,
@@ -4404,7 +4459,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             tasks, _, _ = load_tasks_with_contract(args.tasks)
             resources = [_rk.parse_resource_spec(s) for s in args.resource]
             uni = _rk.evaluate_unified_plan(tasks, resources, explicit_profile=args.profile, mode=args.mode)
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
         exp = _rk.explain_task(uni, args.task_id)

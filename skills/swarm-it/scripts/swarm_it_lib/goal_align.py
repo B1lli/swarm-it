@@ -13,7 +13,7 @@ import time
 import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from .io_safety import cjk_boundary_redact, is_sensitive_filename, loads_json_strict
+from .io_safety import cjk_boundary_redact, is_sensitive_filename, loads_json_strict, norm_rel_posix
 
 SCHEMA_VERSION = "goal_contract.v1"
 SEALED_REGIMES = frozenset({"unseen_eval", "human_blind_panel", "prod_canary"})
@@ -85,6 +85,8 @@ def load_tasks_document(path: str) -> Tuple[List[Dict[str, Any]], Optional[Dict[
 
 def validate_goal_contract(gc: Dict[str, Any]) -> List[str]:
     errs: List[str] = []
+    if not isinstance(gc, dict):
+        return ["$: expected object"]
     if gc.get("schema_version") != SCHEMA_VERSION:
         errs.append("$.schema_version: expected goal_contract.v1")
     rev = gc.get("revision", 1)
@@ -93,6 +95,18 @@ def validate_goal_contract(gc: Dict[str, Any]) -> List[str]:
     status = gc.get("status", "inferred")
     if status not in ("inferred", "confirmed"):
         errs.append("$.status: expected inferred|confirmed")
+
+    for k in ("upper_goal", "current_goal"):
+        if gc.get(k) is not None and not isinstance(gc.get(k), dict):
+            errs.append(f"$.{k}: expected object")
+    cg = gc.get("current_goal")
+    if isinstance(cg, dict) and cg.get("scope") is not None:
+        if not isinstance(cg["scope"], dict):
+            errs.append("$.current_goal.scope: expected object")
+        elif cg["scope"].get("out") is not None and not isinstance(cg["scope"]["out"], list):
+            errs.append("$.current_goal.scope.out: expected list")
+    if gc.get("waivers") is not None and not isinstance(gc.get("waivers"), list):
+        errs.append("$.waivers: expected list")
 
     pm = gc.get("primary_metric")
     if pm is not None:
@@ -128,18 +142,22 @@ def validate_goal_contract(gc: Dict[str, Any]) -> List[str]:
                     errs.append(f"$.non_regression_guardrails[{idx}].direction: expected maximize|minimize")
 
     ev = gc.get("evaluation")
-    if isinstance(ev, dict) and isinstance(ev.get("regimes"), dict):
-        for rname in ev["regimes"]:
-            if rname not in VALID_REGIMES:
-                errs.append(f"$.evaluation.regimes.{rname}: invalid regime")
+    if ev is not None and not isinstance(ev, dict):
+        errs.append("$.evaluation: expected object")
+    elif isinstance(ev, dict) and ev.get("regimes") is not None:
+        if not isinstance(ev.get("regimes"), dict):
+            errs.append("$.evaluation.regimes: expected object")
+        else:
+            for rname, rcfg in ev["regimes"].items():
+                if rname not in VALID_REGIMES:
+                    errs.append(f"$.evaluation.regimes.{rname}: invalid regime")
+                if not isinstance(rcfg, dict):
+                    errs.append(f"$.evaluation.regimes.{rname}: expected object")
     return errs
 
 
 def _norm_p(raw: str) -> str:
-    s = raw.strip().replace("\\", "/")
-    while s.startswith("./"):
-        s = s[2:]
-    return s.rstrip("/")
+    return norm_rel_posix(raw)
 
 
 def _path_hit(a: str, b: str) -> Tuple[bool, bool]:
@@ -442,12 +460,13 @@ def evaluate_goodhart_rules(
         )
 
     # GR10: Unseen touch budget exceeded (hold lowest-EV excess claims)
+    pm_tgt_regime = str((pm or {}).get("target_regime") or "")
     for rname, rcfg in sealed_entries:
         budget = rcfg.get("touch_budget")
         if not isinstance(budget, int):
             continue
         used = int(rcfg.get("touches_used", 0) or 0)
-        rc_claims = [tid for tid in claim_ids if str(t_by_id[tid].get("eval_regime") or "") == rname]
+        rc_claims = [tid for tid in claim_ids if str(t_by_id[tid].get("eval_regime") or pm_tgt_regime) == rname]
         allowed_more = max(0, budget - used)
         if len(rc_claims) > allowed_more:
             ranked = sorted(rc_claims, key=lambda x: (-float(t_by_id[x].get("ev", 1.0)), x))

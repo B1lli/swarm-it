@@ -263,7 +263,7 @@ def classify_resource(
     else:
         tau = max(0.0, min(1.0, max(1.0 - 2.0 * head / span, fc / head)))
     idle = (head - fc) / span if res.forecast is not None else 0.0
-    exp_limit = min(86400.0, max(1.0, horizon_ratio * res.window)) if res.window > 0 else 86400.0
+    exp_limit = min(86400.0, max(1.0, horizon_ratio * res.window)) if res.window > 0 else 0.0
 
     # Raw classification (first match wins)
     if res.unlimited and dim != "cash":
@@ -273,6 +273,7 @@ def classify_resource(
     elif (
         res.kind == "renewable_rate"
         and res.forecast is not None
+        and res.window > 0
         and 0.0 < res.reset_in <= exp_limit
         and idle >= 0.15
     ):
@@ -531,7 +532,11 @@ def band(
     if ex_status in ("hard", "evidenced") and ev_val >= 3.0:
         return "P1.E"
     opts = list(options_for_band) if options_for_band else list(task.get("options") or [])
-    non_flag = [o for o in opts if o.get("pool_tier", "standard") != "flagship"]
+    no_lean = task.get("tier") in ("T1", "T2") or ex_status in ("hard", "evidenced")
+    non_flag = [
+        o for o in opts
+        if o.get("pool_tier", "standard") != "flagship" and not (no_lean and o.get("pool_tier") == "lean")
+    ]
     if ev_val >= 8.0:
         for o in non_flag:
             ce, pf = capability_discount(
@@ -686,6 +691,23 @@ def evaluate_unified_plan(
     for t in prepared:
         tid = str(t.get("id") or "task")
         b = t["_band"]
+        gate_rej: List[str] = []
+        if t.get("needs_human"):
+            gate_rej.append("needs_human_approval")
+        if t.get("requires_quota_reset"):
+            gate_rej.append("red_line_no_reset_forever")
+        if t.get("touches_holdout") or t.get("touches_secrets"):
+            gate_rej.append("red_line_data_boundary")
+        if t.get("gates_mounted") is False:
+            gate_rej.append("gates_not_mounted")
+        if gate_rej:
+            decisions.append(
+                {
+                    "id": tid, "band": b, "goal_class": t["_goal_cls"], "ev": t["_ev"],
+                    "run": False, "utility": 0.0, "option": None, "blocked_by": gate_rej, "dominant": None,
+                }
+            )
+            continue
         if b == "P4" and not t.get("allow_p4", False):
             decisions.append(
                 {
@@ -702,7 +724,7 @@ def evaluate_unified_plan(
             )
             continue
 
-        best: Optional[Tuple[Tuple[int, float, str], Dict[str, Any], float, str, float]] = None
+        best: Optional[Tuple[Tuple[int, float, str], Dict[str, Any], float, str, float, Dict[str, float]]] = None
         rej: List[str] = []
         if t.get("rehearsal_gate") and not t.get("rehearsed", False):
             rej.append(f"rehearsal:{t['rehearsal_gate']}")
@@ -785,7 +807,7 @@ def evaluate_unified_plan(
                 bucket = int(math.floor(math.log2(max(util, 1e-6))))
                 cand_key = (bucket, util, str(opt.get("pool_id", "")))
                 if best is None or cand_key > best[0]:
-                    best = (cand_key, opt, util, dom_rid, cost)
+                    best = (cand_key, opt, util, dom_rid, cost, demand)
 
         if best is None:
             decisions.append(
@@ -803,8 +825,7 @@ def evaluate_unified_plan(
             )
             continue
 
-        _, opt, util, dom_rid, cost = best
-        used_demand = dict(opt.get("demand") or t.get("demand") or {})
+        _, opt, util, dom_rid, cost, used_demand = best
         for rid, q_raw in used_demand.items():
             q = max(0.0, float(q_raw))
             if rid in classified and q > 0:

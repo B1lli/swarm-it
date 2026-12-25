@@ -68,6 +68,24 @@ def is_sensitive_filename(name: str) -> bool:
     return bool(_SENSITIVE_NAME_RE.search(name))
 
 
+def norm_rel_posix(raw: str) -> str:
+    """Normalize slash direction, strip leading './', and collapse '..' without stripping dots."""
+    s = raw.strip().replace("\\", "/")
+    lead = s.startswith("/")
+    parts: List[str] = []
+    for seg in s.split("/"):
+        if not seg or seg == ".":
+            continue
+        if seg == "..":
+            if parts and parts[-1] != "..":
+                parts.pop()
+            elif not lead:
+                parts.append("..")
+        else:
+            parts.append(seg)
+    return ("/" if lead else "") + "/".join(parts)
+
+
 def is_safe_rel_path(rel_path: str, root_dir: Optional[pathlib.Path] = None) -> bool:
     """Reject traversal, absolute paths, drive letters, Windows reserved names, and symlinks."""
     if not rel_path or "\x00" in rel_path or "\\" in rel_path or ":" in rel_path:

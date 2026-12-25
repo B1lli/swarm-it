@@ -12,7 +12,7 @@ import subprocess
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from .io_safety import atomic_write_bytes, file_lock, loads_json_strict
+from .io_safety import atomic_write_bytes, cjk_boundary_redact, file_lock, loads_json_strict, norm_rel_posix
 
 GOV_SCHEMA = "swarm-it.governor.v1"
 REPORT_SCHEMA = "swarm-it.child-report.v1"
@@ -52,6 +52,8 @@ STATES = (
 )
 TERMINAL_STATES = frozenset({"CLOSED", "ABORTED"})
 ACTIVE_ATTEMPT_STATES = frozenset({"intent", "active", "dispatch_unknown"})
+TERMINAL_ATTEMPT_STATES = frozenset({"done", "failed", "blocked"})
+DISPATCH_STATES = frozenset({"INIT", "WAVE0_IGNITED", "RAMPING", "STEERING"})
 
 ALLOWED_TRANSITIONS: Dict[str, Tuple[str, ...]] = {
     "INIT": ("WAVE0_IGNITED", "PAUSED", "HANDOFF_PENDING", "ABORTED"),
@@ -64,10 +66,6 @@ ALLOWED_TRANSITIONS: Dict[str, Tuple[str, ...]] = {
     "CLOSED": (),
     "ABORTED": (),
 }
-
-_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
-_PATH_LEAK_RE = re.compile("(?:/" + "Users/" + "|/" + "home/" + r"|[A-Za-z]:\\" + "Users" + r"\\)")
-
 
 class GovError(Exception):
     def __init__(self, code: int, msg: str) -> None:
@@ -118,43 +116,59 @@ def _norm_write_prefix(raw: str) -> str:
     s = raw.strip().replace("\\", "/").lower()
     if ":" in s:
         repo, rest = s.split(":", 1)
-        rest = rest.lstrip("./").rstrip("/")
-        return f"{repo}:{rest}"
-    while s.startswith("./"):
-        s = s[2:]
-    return s.rstrip("/")
+        return f"{repo}:{norm_rel_posix(rest)}"
+    return norm_rel_posix(s)
 
 
 def writes_collide(a: str, b: str) -> bool:
-    """Case-insensitive prefix collision check: src/a hits src/a/b, NOT src/ab."""
+    """Case-insensitive prefix collision check: handles repo prefixes, '..' collapse, and globs."""
     na, nb = _norm_write_prefix(a), _norm_write_prefix(b)
     if not na or not nb:
         return False
-    if ":" in na and ":" in nb:
-        ra, pa = na.split(":", 1)
-        rb, pb = nb.split(":", 1)
-        if ra != rb:
-            return False
-        na, nb = pa, pb
-    return na == nb or na.startswith(nb + "/") or nb.startswith(na + "/")
+    ra, na = na.split(":", 1) if ":" in na else ("", na)
+    rb, nb = nb.split(":", 1) if ":" in nb else ("", nb)
+    if ra and rb and ra != rb:
+        return False
+    wa, wb = "*" in na, "*" in nb
+    pa = na.split("*", 1)[0].rstrip("/") if wa else na
+    pb = nb.split("*", 1)[0].rstrip("/") if wb else nb
+    if (wa and not pa) or (wb and not pb):
+        return True
+    return bool(pa and pb and (pa == pb or pa.startswith(pb + "/") or pb.startswith(pa + "/")))
+
+
+def _read_report_safe(rep_file: pathlib.Path) -> Dict[str, Any]:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(str(rep_file), flags)
+        try:
+            raw = os.read(fd, MAX_REPORT_BYTES + 1)
+        finally:
+            os.close(fd)
+        if len(raw) > MAX_REPORT_BYTES:
+            raise GovError(EXIT_BAD_INPUT, f"child report exceeds {MAX_REPORT_BYTES} bytes")
+        rep = loads_json_strict(raw.decode("utf-8"))
+    except GovError:
+        raise
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        raise GovError(EXIT_BAD_INPUT, f"invalid report.json: {type(exc).__name__}")
+    if not isinstance(rep, dict):
+        raise GovError(EXIT_BAD_INPUT, "report.json must be an object")
+    return rep
 
 
 def _validate_report(rep: Dict[str, Any], dispatch_id: str) -> None:
-    raw = json.dumps(rep, ensure_ascii=False).encode("utf-8")
-    if len(raw) > MAX_REPORT_BYTES:
+    if len(json.dumps(rep, ensure_ascii=False).encode("utf-8")) > MAX_REPORT_BYTES:
         raise GovError(EXIT_BAD_INPUT, f"child report exceeds {MAX_REPORT_BYTES} bytes")
-    if rep.get("schema") != REPORT_SCHEMA:
-        raise GovError(EXIT_BAD_INPUT, f"report schema must be {REPORT_SCHEMA}")
-    if rep.get("dispatch_id") != dispatch_id:
-        raise GovError(EXIT_BAD_INPUT, "report dispatch_id mismatch")
-    outcome = str(rep.get("outcome") or "")
-    if outcome not in ("done", "blocked", "failed"):
+    if rep.get("schema") != REPORT_SCHEMA or rep.get("dispatch_id") != dispatch_id:
+        raise GovError(EXIT_BAD_INPUT, "report schema or dispatch_id mismatch")
+    if str(rep.get("outcome") or "") not in ("done", "blocked", "failed"):
         raise GovError(EXIT_BAD_INPUT, "report outcome must be done|blocked|failed (not dispatch_unknown)")
     summary = str(rep.get("summary") or "")
     if len(summary.encode("utf-8")) > 500 or "```" in summary:
         raise GovError(EXIT_BAD_INPUT, "report summary must be <=500 bytes with no code fences")
-    if _EMAIL_RE.search(summary) or _PATH_LEAK_RE.search(summary):
-        raise GovError(EXIT_BAD_INPUT, "report summary contains email or personal path")
+    if cjk_boundary_redact(summary) != summary:
+        raise GovError(EXIT_BAD_INPUT, "report summary contains secret, email, or personal path")
 
 
 def _state_path(run_dir: pathlib.Path) -> pathlib.Path:
@@ -271,7 +285,7 @@ def gov_init(
 ) -> Dict[str, Any]:
     """Initialize a new governor run directory (refuses existing directory)."""
     rd = pathlib.Path(run_dir)
-    if rd.exists():
+    if os.path.lexists(rd):
         raise GovError(EXIT_GUARD, "run_dir already exists")
     goal = str(payload.get("goal") or "").strip()
     if not goal or len(goal.encode("utf-8")) > 600:
@@ -282,7 +296,10 @@ def gov_init(
     now = int(now_ts if now_ts is not None else time.time())
     run_id = rd.name or f"r{now}"
     fence = _make_fence(1)
-    rd.mkdir(parents=True, exist_ok=False)
+    try:
+        rd.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        raise GovError(EXIT_GUARD, "run_dir already exists")
     (rd / "attempts").mkdir(exist_ok=True)
     atomic_write_bytes(str(rd / ".gitignore"), b"*\n", mode=0o644)
 
@@ -328,6 +345,7 @@ def _apply_one_event(
     ev: Dict[str, Any],
     now: int,
     repo_cwd: Optional[str],
+    pending_voids: List[pathlib.Path],
 ) -> Dict[str, Any]:
     etype = str(ev.get("type") or "")
     if etype == "set":
@@ -350,8 +368,8 @@ def _apply_one_event(
 
     if etype == "task":
         tid = str(ev.get("id") or "").strip()
-        if not tid:
-            raise GovError(EXIT_BAD_INPUT, "task id required")
+        if not tid or len(tid.encode("utf-8")) > 64:
+            raise GovError(EXIT_BAD_INPUT, "task id must be 1..64 bytes")
         if tid not in state["tasks"] and len(state["tasks"]) >= TASK_CAP:
             raise GovError(EXIT_GUARD, "TASK_CAP")
         grant = ev.get("grant")
@@ -366,7 +384,7 @@ def _apply_one_event(
             root_slots = int(state.get("target", FANOUT_CAP))
             if sum_g + int(grant.get("slots", 0)) > root_slots:
                 raise GovError(EXIT_GUARD, "GRANT_OVERALLOC")
-        state["tasks"][tid] = {
+        spec = {
             "wave": int(ev.get("wave", 0) or 0),
             "class": str(ev.get("class") or "code_edit"),
             "pool": str(ev.get("pool") or "default"),
@@ -379,6 +397,13 @@ def _apply_one_event(
             "grant": grant,
             "state": "open",
         }
+        prev_t = state["tasks"].get(tid)
+        if prev_t is not None:
+            if prev_t == spec:
+                return {"type": "task", "id": tid, "duplicate": True}
+            if prev_t["state"] != "open" or any(a["task"] == tid for a in state["attempts"].values()):
+                raise GovError(EXIT_GUARD, f"TASK_ALREADY_EXISTS:{tid}")
+        state["tasks"][tid] = spec
         return {"type": "task", "id": tid}
 
     if etype == "drop":
@@ -389,12 +414,17 @@ def _apply_one_event(
         return {"type": "drop", "id": tid}
 
     if etype == "dispatch":
+        if state["status"] not in DISPATCH_STATES:
+            raise GovError(EXIT_GUARD, f"dispatch disallowed in {state['status']}")
         tid = str(ev.get("task") or "")
         if tid not in state["tasks"]:
             raise GovError(EXIT_BAD_INPUT, f"unknown task: {tid}")
         t = state["tasks"][tid]
         if t["state"] != "open":
             raise GovError(EXIT_GUARD, f"task not open: {t['state']}")
+        for dep in t.get("deps") or []:
+            if state["tasks"].get(dep, {}).get("state") != "done":
+                raise GovError(EXIT_GUARD, f"DEP_NOT_DONE:{dep}")
         # Must reconcile all prior-epoch live attempts before any new dispatch
         epoch = int(state["epoch"])
         unrec = [did for did, a in _live_attempts(state).items() if int(a.get("verified_epoch", 0)) < epoch]
@@ -454,6 +484,8 @@ def _apply_one_event(
         if did not in state["attempts"]:
             raise GovError(EXIT_BAD_INPUT, f"unknown dispatch_id: {did}")
         att = state["attempts"][did]
+        if att["state"] in TERMINAL_ATTEMPT_STATES:
+            raise GovError(EXIT_GUARD, f"ATTEMPT_TERMINAL:{att['state']}")
         res = str(ev.get("result") or "active")
         if res == "unknown":
             att["state"] = "dispatch_unknown"
@@ -474,6 +506,10 @@ def _apply_one_event(
             raise GovError(EXIT_BAD_INPUT, "report object required")
         _validate_report(rep, did)
         att = state["attempts"][did]
+        if att["state"] in TERMINAL_ATTEMPT_STATES:
+            if att["state"] == rep["outcome"]:
+                return {"type": "report", "dispatch_id": did, "outcome": att["state"], "duplicate": True}
+            raise GovError(EXIT_GUARD, f"ATTEMPT_TERMINAL:{att['state']}")
         att["state"] = rep["outcome"]
         att["report"] = rep
         att["verified_epoch"] = int(state["epoch"])
@@ -486,16 +522,19 @@ def _apply_one_event(
         if did not in state["attempts"]:
             raise GovError(EXIT_BAD_INPUT, f"unknown dispatch_id: {did}")
         att = state["attempts"][did]
+        if att["state"] in TERMINAL_ATTEMPT_STATES:
+            return {"type": "reconcile", "dispatch_id": did, "resolution": "already_terminal"}
         t = state["tasks"][att["task"]]
         obs = str(ev.get("observed") or "").lower()
         dirty = bool(ev.get("worktree_dirty", False))
         att_dir = rd / "attempts" / did
         rep_file = att_dir / "report.json"
         exit_file = att_dir / "exit"
+        void_file = att_dir / "void"
 
-        # Priority 1: report.json always wins
-        if rep_file.is_file():
-            rep = loads_json_strict(rep_file.read_text(encoding="utf-8"))
+        # Priority 1: report.json always wins (O_NOFOLLOW + size cap)
+        if os.path.lexists(rep_file):
+            rep = _read_report_safe(rep_file)
             _validate_report(rep, did)
             att["state"] = rep["outcome"]
             att["report"] = rep
@@ -504,18 +543,18 @@ def _apply_one_event(
             att["verified_epoch"] = int(state["epoch"])
             return {"type": "reconcile", "dispatch_id": did, "resolution": "report"}
 
-        # Priority 2: atomic mkdir tombstone (never void when worktree already has dirty edits)
+        # Priority 2: recognize existing void tombstone or queue deferred write
+        if void_file.is_file() and not os.path.islink(void_file):
+            att["state"] = "failed"
+            att["verified_epoch"] = int(state["epoch"])
+            return {"type": "reconcile", "dispatch_id": did, "resolution": "void_tombstone"}
         claim = t.get("claim", "wrapper")
         can_void = not dirty and (claim == "wrapper" or (claim == "prompt" and obs in ("absent", "dead")))
-        if can_void and not att_dir.exists():
-            try:
-                att_dir.mkdir(parents=True, exist_ok=False)
-                atomic_write_bytes(str(att_dir / "void"), b"void\n", mode=0o644)
-                att["state"] = "failed"
-                att["verified_epoch"] = int(state["epoch"])
-                return {"type": "reconcile", "dispatch_id": did, "resolution": "void_tombstone"}
-            except FileExistsError:
-                pass
+        if can_void and not os.path.lexists(att_dir):
+            pending_voids.append(att_dir)
+            att["state"] = "failed"
+            att["verified_epoch"] = int(state["epoch"])
+            return {"type": "reconcile", "dispatch_id": did, "resolution": "void_tombstone"}
 
         # Priority 3: exit file or dead observation (dirty worktree stays blocked holding lock!)
         if exit_file.is_file() or obs == "dead":
@@ -594,9 +633,17 @@ def gov_apply(
     with file_lock(str(_lock_path(rd))):
         state = _load_state(rd)
         _check_fence(state, fence)
-        # All-or-nothing: work on deep copy
+        # All-or-nothing: work on deep copy and defer void writes until batch validates
         draft = json.loads(json.dumps(state))
-        results = [_apply_one_event(rd, draft, ev, now, repo_cwd) for ev in events]
+        pending_voids: List[pathlib.Path] = []
+        results = [_apply_one_event(rd, draft, ev, now, repo_cwd, pending_voids) for ev in events]
+        for att_dir in pending_voids:
+            try:
+                att_dir.mkdir(parents=True, exist_ok=False)
+                atomic_write_bytes(str(att_dir / "void"), b"void\n", mode=0o644)
+            except FileExistsError:
+                if not (att_dir / "void").is_file():
+                    raise GovError(EXIT_GUARD, f"RECONCILE_RACE:{att_dir.name}")
         draft["rev"] = int(state["rev"]) + 1
         draft["epoch_rev"] = int(state["epoch_rev"]) + 1
         draft["updated_at"] = now
@@ -611,10 +658,14 @@ def gov_apply(
         return {"rev": draft["rev"], "status": draft["status"], "results": results}
 
 
+def _clip_utf8(text: str, max_bytes: int) -> str:
+    return text.encode("utf-8")[:max(0, max_bytes)].decode("utf-8", errors="ignore")
+
+
 def render_handoff_md(state: Dict[str, Any]) -> str:
     """Render <= 4,096 B UTF-8 HANDOFF.md preserving JSON header + up to 5 in-flight rows."""
     live = [
-        {"d": did, "t": a["task"], "n": a["n"], "s": a["state"]}
+        {"d": did, "t": _clip_utf8(str(a["task"]), 64), "n": a["n"], "s": a["state"]}
         for did, a in sorted(state["attempts"].items())
         if a["state"] in ACTIVE_ATTEMPT_STATES
     ][:5]
@@ -624,7 +675,7 @@ def render_handoff_md(state: Dict[str, Any]) -> str:
         counts[k] += 1
     hdr_obj = {
         "schema": HANDOFF_SCHEMA,
-        "run_id": state["run_id"],
+        "run_id": _clip_utf8(str(state["run_id"]), 64),
         "epoch": state["epoch"],
         "rev": state["rev"],
         "resume_to": state.get("resume_to") or state["status"],
@@ -633,8 +684,9 @@ def render_handoff_md(state: Dict[str, Any]) -> str:
         "tasks": counts,
     }
     header = "```json\n" + json.dumps(hdr_obj, ensure_ascii=False, separators=(",", ":")) + "\n```\n\n"
-    goal_body = str(state.get("goal") or "")[:600]
-    goal_sec = f"## goal\n{goal_body}\n"
+    rem = MAX_HANDOFF_BYTES - len(header.encode("utf-8"))
+    goal_body = _clip_utf8(str(state.get("goal") or ""), min(600, max(0, rem - 16)))
+    out = _clip_utf8(header + f"## goal\n{goal_body}\n", MAX_HANDOFF_BYTES)
 
     notes_by_kind: Dict[str, List[str]] = {"next": [], "decision": [], "risk": [], "drift": []}
     for n in state.get("notes") or []:
@@ -642,7 +694,6 @@ def render_handoff_md(state: Dict[str, Any]) -> str:
         if k in notes_by_kind:
             notes_by_kind[k].append(str(n.get("text") or ""))
 
-    out = header + goal_sec
     for kind in ("next", "decision", "risk", "drift"):
         if not notes_by_kind[kind]:
             continue
@@ -650,12 +701,11 @@ def render_handoff_md(state: Dict[str, Any]) -> str:
         if len((out + sec).encode("utf-8")) <= MAX_HANDOFF_BYTES:
             out += sec
         else:
-            avail = MAX_HANDOFF_BYTES - len(out.encode("utf-8")) - 20
-            if avail > 20:
-                clipped = sec.encode("utf-8")[:avail].decode("utf-8", errors="ignore")
-                out += clipped + "\n[truncated]\n"
+            avail = MAX_HANDOFF_BYTES - len(out.encode("utf-8")) - 16
+            if avail > 16:
+                out += _clip_utf8(sec, avail) + "\n[truncated]\n"
             break
-    return out
+    return _clip_utf8(out, MAX_HANDOFF_BYTES)
 
 
 def gov_handoff(
@@ -676,6 +726,8 @@ def gov_handoff(
             if state["status"] in TERMINAL_STATES:
                 raise GovError(EXIT_GUARD, "terminal state cannot hand off")
             if state["status"] != "HANDOFF_PENDING":
+                if state["status"] == "PAUSED":
+                    state["paused_from"] = state.get("resume_to")
                 state["resume_to"] = state["status"]
                 state["status"] = "HANDOFF_PENDING"
             state["rev"] = int(state["rev"]) + 1
@@ -699,7 +751,7 @@ def gov_handoff(
         state["epoch_rev"] = 0
         state["holder"] = _hash_fence(new_fence)
         state["status"] = str(state.get("resume_to") or "INIT")
-        state["resume_to"] = None
+        state["resume_to"] = state.pop("paused_from", None) if state["status"] == "PAUSED" else None
         if takeover_reason:
             state["notes"] = (
                 list(state.get("notes") or []) + [{"kind": "decision", "text": f"takeover:{takeover_reason[:120]}"}]

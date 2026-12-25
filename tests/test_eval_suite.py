@@ -49,7 +49,9 @@ class TestLedgerAndMetrics(unittest.TestCase):
                 tok = 10.0 + 100.0 * rng.uniform01("1.0.0", "SYN", seed, "tok", str(i))
                 bloat = tok * 0.2 if i % 3 == 0 else 0.0
                 bucket = rng.pick(ledger.BUCKETS, "1.0.0", "SYN", seed, "bkt", str(i))
-                wl.charge(t_min=float(i), tokens_k=tok, bucket=bucket, bloat_k=bloat, pool_id="p1", pool_tier="flagship")
+                wl.charge(
+                    t_min=float(i), tokens_k=tok, bucket=bucket, bloat_k=bloat, pool_id="p1", pool_tier="flagship"
+                )
             self.assertTrue(wl.is_conserved(), f"Conservation failed for seed={seed}: {wl.conservation_error()}")
 
     def test_golden_example_section_5_3(self) -> None:
@@ -113,7 +115,8 @@ class TestSimDeterminismAndMeta(unittest.TestCase):
                 use_cache=False,
             )
         proc = subprocess.run(
-            [sys.executable, "-B", str(script), "plan", "--tasks", str(tasks), "--mode", "speed", "--endless-quota", "--format", "json"],
+            [sys.executable, "-B", str(script), "plan", "--tasks", str(tasks),
+             "--mode", "speed", "--endless-quota", "--format", "json"],
             capture_output=True,
             text=True,
             check=False,
@@ -128,7 +131,10 @@ class TestRegressionGateAndVetoChain(unittest.TestCase):
     def test_veto_chain_enforces_integrity_anchor_telemetry_and_null_score(self) -> None:
         rubric_by_id = {a["id"]: a for a in contract.load_rubric()}
         m = {f"M{i:02d}": {"value": 0.0, "state": "ok"} for i in range(1, 29)}
-        bad_ass = [{"id": "D0-01", "domain": "D0", "severity": "BLOCKER", "status": "PASS", "na_reason": None, "detail": "", "anchor": None}]
+        bad_ass = [{
+            "id": "D0-01", "domain": "D0", "severity": "BLOCKER", "status": "PASS",
+            "na_reason": None, "detail": "", "anchor": None,
+        }]
         judge = [{"id": "D0-01", "judge_status": "PASS"}]
         vt, score = gates.apply_veto_chain(
             conserved=False, metrics=m, assertions=bad_ass, rubric_by_id=rubric_by_id, raw_score=0.9, judge_checks=judge

@@ -8,7 +8,7 @@ import re
 import subprocess
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from .io_safety import cjk_boundary_redact, is_sensitive_filename
+from .io_safety import cjk_boundary_redact, is_sensitive_filename, norm_rel_posix
 
 CACHE_CLIFF_MIN = 55.0
 SAFE_CACHE_CEILING_MIN = 50.0
@@ -110,9 +110,9 @@ def render_dry_run_card(plan: Dict[str, Any]) -> str:
 
 
 def _scope_matches(path: str, allowed_scopes: Sequence[str]) -> bool:
-    p = path.strip().replace("\\", "/").lstrip("./")
+    p = norm_rel_posix(path)
     for raw in allowed_scopes:
-        s = raw.strip().replace("\\", "/").lstrip("./").rstrip("/")
+        s = norm_rel_posix(raw)
         if not s:
             continue
         if s.endswith("/**"):
@@ -124,6 +124,34 @@ def _scope_matches(path: str, allowed_scopes: Sequence[str]) -> bool:
     return False
 
 
+def _count_untracked_lines(root: pathlib.Path, rels: Sequence[str]) -> int:
+    total = 0
+    for rel in rels:
+        fp = root / rel
+        if fp.is_symlink() or not fp.is_file():
+            continue
+        try:
+            blob = fp.read_bytes()[:1_048_576]
+        except OSError:
+            continue
+        if b"\x00" in blob:
+            continue
+        total += len(blob.splitlines())
+    return total
+
+
+def _fail_scope(reason: str, base_ref: str) -> Dict[str, Any]:
+    return {
+        "schema_version": "swarm-it.verify-scope.v1",
+        "verdict": "BLOCK",
+        "reason": reason,
+        "base_ref": base_ref,
+        "changed_files": [],
+        "violations": [reason],
+        "total_lines_changed": 0,
+    }
+
+
 def run_verify_scope(
     repo_root: str,
     write_scope: Sequence[str],
@@ -133,47 +161,47 @@ def run_verify_scope(
     forbidden_prefixes: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """0-token git diff audit checking whether edits stayed inside write_scope."""
+    if not base_ref or base_ref.startswith("-"):
+        return _fail_scope("invalid_base_ref", base_ref)
     root = pathlib.Path(repo_root).resolve()
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
-    diff_names = subprocess.run(
-        ["git", "-C", str(root), "diff", "--name-only", base_ref],
-        capture_output=True, text=True, timeout=5.0, env=env, check=False,
-    )
-    if diff_names.returncode != 0:
-        return {
-            "schema_version": "swarm-it.verify-scope.v1",
-            "verdict": "BLOCK",
-            "reason": "git_diff_failed",
-            "changed_files": [],
-            "violations": ["git_diff_failed"],
-            "total_lines_changed": 0,
-        }
-    untracked = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "--others", "--exclude-standard"],
-        capture_output=True, text=True, timeout=5.0, env=env, check=False,
-    )
-    numstat = subprocess.run(
-        ["git", "-C", str(root), "diff", "--numstat", base_ref],
-        capture_output=True, text=True, timeout=5.0, env=env, check=False,
-    )
-    changed = sorted({ln.strip() for ln in (diff_names.stdout + "\n" + untracked.stdout).splitlines() if ln.strip()})
-    total_lines = 0
+    gbase = ["git", "-c", "core.quotepath=false", "-C", str(root)]
+    try:
+        diff_names = subprocess.run(
+            [*gbase, "diff", "--name-only", base_ref, "--"],
+            capture_output=True, text=True, timeout=5.0, env=env, check=False,
+        )
+        untracked = subprocess.run(
+            [*gbase, "ls-files", "--others", "--exclude-standard"],
+            capture_output=True, text=True, timeout=5.0, env=env, check=False,
+        )
+        numstat = subprocess.run(
+            [*gbase, "diff", "--numstat", base_ref, "--"],
+            capture_output=True, text=True, timeout=5.0, env=env, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return _fail_scope("git_diff_failed", base_ref)
+    if diff_names.returncode != 0 or untracked.returncode != 0 or numstat.returncode != 0:
+        return _fail_scope("git_diff_failed", base_ref)
+    untracked_list = [ln.strip() for ln in untracked.stdout.splitlines() if ln.strip()]
+    changed = sorted({ln.strip() for ln in diff_names.stdout.splitlines() if ln.strip()} | set(untracked_list))
+    total_lines = _count_untracked_lines(root, untracked_list)
     for ln in numstat.stdout.splitlines():
         parts = ln.split("\t")
         if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
             total_lines += int(parts[0]) + int(parts[1])
 
-    forbid = list(forbidden_prefixes) if forbidden_prefixes else list(_FORBIDDEN_DEFAULT_PREFIXES)
+    forbid = [norm_rel_posix(p) for p in (forbidden_prefixes or _FORBIDDEN_DEFAULT_PREFIXES) if norm_rel_posix(p)]
     out_of_scope: List[str] = []
     forbidden_hits: List[str] = []
     sensitive_hits: List[str] = []
 
     for fp in changed:
-        norm = fp.replace("\\", "/").lstrip("./")
-        base = os.path.basename(norm)
+        norm = norm_rel_posix(fp)
+        base = norm.rsplit("/", 1)[-1]
         if is_sensitive_filename(base):
             sensitive_hits.append(norm)
-        if any(norm.startswith(pref.lstrip("./")) for pref in forbid):
+        if any(norm == pref or norm.startswith(pref + "/") for pref in forbid):
             if not _scope_matches(norm, write_scope):
                 forbidden_hits.append(norm)
         if not write_scope or not _scope_matches(norm, write_scope):

@@ -434,5 +434,237 @@ class TestOpsUXAndPaceGuards(unittest.TestCase):
         self.assertFalse(math.isnan(rep["outcomes_summary"]["ev_realization_pct"]))
 
 
+class TestP0Regressions(unittest.TestCase):
+    def test_p0_1_real_wiring_and_2d_capacity_consistency(self) -> None:
+        cen = {
+            "pools": [{
+                "id": "p1", "model_tier": "standard", "eligible": True, "remaining_pct": 80.0,
+                "reserve_pct": 10.0, "usable_pct": 70.0, "minutes_to_reset": 120.0,
+                "supports_local": True, "supports_remote": True, "token_capacity_k": 3000.0,
+                "concurrency_advice": {"initial": 4, "max": 4},
+            }]
+        }
+        gpu = rk.parse_resource_spec("gpu_vram:0=8/24,kind=capacity_gauge,unit=GB")
+        tasks = [
+            {"id": "t-ok", "tier": "T3", "ev": 8.0, "p50_min": 3.0, "p90_min": 6.0, "read_only": True},
+            {"id": "t-gpu", "tier": "T3", "ev": 8.0, "p50_min": 3.0, "p90_min": 6.0,
+             "demand": {"gpu_vram:0": 20.0}},
+            {"id": "t-reh", "tier": "T3", "ev": 8.0, "p50_min": 3.0, "p90_min": 6.0,
+             "rehearsal_gate": "pre.json", "rehearsed": False},
+            {"id": "t-prune", "tier": "T4", "ev": 0.5, "p50_min": 2.0, "p90_min": 4.0, "read_only": True},
+        ]
+        pl = si.run_plan(tasks, census=cen, extra_resources=[gpu], mode="quota", window_min=60.0)
+        exec_ids = {x["id"] for x in pl["execution_plan"]}
+        hold_map = {h["id"]: h["reason"] for h in pl["hold_list"]}
+        self.assertEqual(exec_ids, {"t-ok"})
+        self.assertEqual(hold_map["t-gpu"], "insufficient:gpu_vram:0")
+        self.assertEqual(hold_map["t-reh"], "rehearsal:pre.json")
+        self.assertEqual(hold_map["t-prune"], "pruned:no_goal_link")
+        # Blocked tasks must consume zero pool budget
+        p1 = pl["pool_allocation"][0]
+        self.assertEqual(p1["assigned_tasks"], ["t-ok"])
+        self.assertEqual(pl["summary"]["hold"], 3)
+
+        cap = si.compute_machine_capacity(
+            cpu_cores=8, load_1m=0.5, load_5m=0.5, load_15m=0.5,
+            total_ram_gb=16.0, avail_ram_gb=12.0, swap_used_gb=0.0, disk_free_gb=5.0, disk_floor_gb=18.0,
+        )
+        t2d = cap["capacity_2d"]["allowed_tiers"]
+        sw = cap["safe_additional_workers"]
+        self.assertEqual(cap["capacity_2d"]["disk"]["level"], "critical")
+        self.assertLessEqual(sw["heavy_build"], t2d["D2"])
+        self.assertLessEqual(sw["code_edit"], t2d["D2"])
+        self.assertLessEqual(sw["llm_io"], t2d["D0"])
+        self.assertLessEqual(sw["remote_offload"], t2d["C0"])
+
+    def test_p0_2_zero_pct_truthiness_and_cli_profile_defaults(self) -> None:
+        captured = []
+        orig = rk.evaluate_unified_plan
+
+        def _spy(tasks, resources, **kw):
+            captured.extend((r.id, r.have, r.hard_floor) for r in resources if r.id.startswith("agent_quota:"))
+            return orig(tasks, resources, **kw)
+
+        cen = {"pools": [
+            {"id": "p0", "model_tier": "standard", "eligible": True, "remaining_pct": 0.0, "reserve_pct": 10.0,
+             "usable_pct": 0.0, "minutes_to_reset": 120.0, "token_capacity_k": 3000.0},
+            {"id": "p50", "model_tier": "standard", "eligible": True, "remaining_pct": 50.0, "reserve_pct": 0.0,
+             "usable_pct": 50.0, "minutes_to_reset": 120.0, "token_capacity_k": 3000.0},
+        ]}
+        with mock.patch.object(rk, "evaluate_unified_plan", side_effect=_spy):
+            si.run_plan([{"id": "t1", "ev": 5.0}], census=cen, mode="quota")
+        self.assertIn(("agent_quota:p0", 0.0, 10.0), captured)
+        self.assertIn(("agent_quota:p50", 50.0, 0.0), captured)
+
+        with tempfile.TemporaryDirectory() as td:
+            tp = pathlib.Path(td) / "t.json"
+            tp.write_text(json.dumps({"tasks": [{"id": "a", "ev": 8.0, "read_only": True}]}), encoding="utf-8")
+            env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+            cli = [sys.executable, "-B", str(SCRIPT_DIR / "swarm_it.py")]
+
+            r1 = subprocess.run(
+                cli + ["plan", "--tasks", str(tp), "--resource-profile", "attention_first", "--format", "json"],
+                capture_output=True, text=True, env=env, check=False,
+            )
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertEqual(json.loads(r1.stdout)["profile"], "attention_first")
+
+            r2 = subprocess.run(
+                cli + ["plan", "--tasks", str(tp), "--resource-profile", "auto", "--format", "json"],
+                capture_output=True, text=True, env=env, check=False,
+            )
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertTrue(json.loads(r2.stdout)["profile_source"].startswith("auto:"))
+
+            r3 = subprocess.run(
+                cli + ["plan", "--tasks", str(tp), "--resource-profile", "attention_first", "--mode", "quota"],
+                capture_output=True, text=True, env=env, check=False,
+            )
+            self.assertEqual(r3.returncode, 2)
+
+    def test_p0_3_human_deduct_explain_gates_band_and_window_zero(self) -> None:
+        att = rk.Res(id="human_attention", kind="cognitive_budget", unit="min", have=10.0, cap=30.0, soft=True)
+        std = rk.Res(id="agent_quota:s", kind="renewable_rate", unit="%", have=90.0, cap=100.0, forecast=0.0)
+        tasks = [
+            {"id": "h1", "ev": 8.0, "human": {"decisions": 4},
+             "options": [{"pool_id": "s", "pool_tier": "standard", "demand": {"agent_quota:s": 5.0}}]},
+            {"id": "h2", "ev": 8.0, "human": {"decisions": 4},
+             "options": [{"pool_id": "s", "pool_tier": "standard", "demand": {"agent_quota:s": 5.0}}]},
+        ]
+        # Hard-capped human_attention verifies exact deduction & blocking on 2nd task
+        att_hard = att._replace(hard_cap_set=True, soft=False)
+        out = rk.evaluate_unified_plan(tasks, [att_hard, std], explicit_profile="default")
+        ran = [d for d in out["decisions"] if d["run"]]
+        blk = [d for d in out["decisions"] if not d["run"]]
+        self.assertEqual(len(ran), 1)
+        self.assertEqual(len(blk), 1)
+        self.assertIn("insufficient:human_attention", blk[0]["blocked_by"])
+        self.assertAlmostEqual(out["resource_states"]["human_attention"]["head_remaining"], 2.0, places=2)
+
+        sample = pathlib.Path(__file__).resolve().parents[1] / "examples" / "sample_tasks.json"
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        r = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT_DIR / "swarm_it.py"), "explain",
+             "--tasks", str(sample), "--task-id", "blocked-unmounted-gate", "--format", "json"],
+            capture_output=True, text=True, env=env, check=False,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        exp = json.loads(r.stdout)
+        self.assertFalse(exp["run"])
+        self.assertIn("gates_not_mounted", exp["blocked_by"])
+
+        b = rk.band({"id": "t1", "tier": "T1", "raw_complexity": 2.0}, "MUST", 8.0,
+                    [{"pool_id": "l", "pool_tier": "lean", "effort": "high"}])
+        self.assertNotEqual(b, "P1.S")
+
+        rz = rk.classify_resource(
+            rk.Res(id="agent_quota:z", kind="renewable_rate", unit="%", have=90.0, cap=100.0,
+                   forecast=0.0, reset_in=50000.0, window=0.0)
+        )
+        self.assertNotEqual(rz["state"], "EXPIRING_SURPLUS")
+
+    def test_p0_4_verify_scope_security_and_untracked_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fake_author = "t" + "@" + "example.invalid"
+            env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL=fake_author,
+                       GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL=fake_author)
+            subprocess.run(["git", "init", td], check=True, capture_output=True, env=env)
+            (pathlib.Path(td) / "a.txt").write_text("ok\n", encoding="utf-8")
+            subprocess.run(["git", "-C", td, "add", "."], check=True, capture_output=True, env=env)
+            subprocess.run(["git", "-C", td, "commit", "-m", "init"], check=True, capture_output=True, env=env)
+
+            (pathlib.Path(td) / ".env").write_text("K=1\n", encoding="utf-8")
+            (pathlib.Path(td) / ".env.local").write_text("K=2\n", encoding="utf-8")
+            v_env = ops.run_verify_scope(td, [".env", ".env.local", "env"])
+            self.assertEqual(v_env["verdict"], "BLOCK")
+            self.assertEqual(sorted(v_env["sensitive_hits"]), [".env", ".env.local"])
+            (pathlib.Path(td) / ".env").unlink()
+            (pathlib.Path(td) / ".env.local").unlink()
+
+            (pathlib.Path(td) / "github" / "workflows").mkdir(parents=True)
+            (pathlib.Path(td) / "github" / "workflows" / "ok.yml").write_text("a: 1\n", encoding="utf-8")
+            v_ok = ops.run_verify_scope(td, ["github/workflows/ok.yml"])
+            self.assertEqual(v_ok["forbidden_hits"], [])
+            self.assertEqual(v_ok["verdict"], "PASS")
+
+            inj = pathlib.Path(td) / "injected.out"
+            v_inj = ops.run_verify_scope(td, ["a.txt"], base_ref=f"--output={inj}")
+            self.assertEqual(v_inj["verdict"], "BLOCK")
+            self.assertFalse(inj.exists())
+
+            (pathlib.Path(td) / "big_new.py").write_text("x = 1\n" * 50, encoding="utf-8")
+            v_lines = ops.run_verify_scope(td, ["github/workflows/ok.yml", "big_new.py"], max_diff_lines=10)
+            self.assertGreaterEqual(v_lines["total_lines_changed"], 50)
+            self.assertTrue(v_lines["budget_exceeded"])
+
+    def test_p0_7_goal_traversal_gr10_and_cli_strict_json(self) -> None:
+        c_trav = {
+            "schema_version": "goal_contract.v1",
+            "evaluation": {"regimes": {
+                "dev": {"ref": "data/dev/../unseen"},
+                "unseen_eval": {"ref": "data/unseen"},
+            }},
+        }
+        ev_trav = ga.evaluate_goodhart_rules([{"id": "t1", "ev": 5.0}], c_trav)
+        gr05 = [f for f in ev_trav["findings"] if f["rule"] == "GR05"]
+        self.assertTrue(any(f["severity"] == "block" for f in gr05))
+
+        c_gr10 = {
+            "schema_version": "goal_contract.v1",
+            "primary_metric": {"id": "acc", "direction": "maximize", "kind": "quality",
+                               "target_regime": "unseen_eval"},
+            "evaluation": {"regimes": {"unseen_eval": {"touch_budget": 1, "touches_used": 1}}},
+        }
+        ev_10 = ga.evaluate_goodhart_rules([{"id": "c1", "ev": 5.0, "eval_use": "claim"}], c_gr10)
+        self.assertIn("GR10", {f["rule"] for f in ev_10["findings"]})
+
+        with tempfile.TemporaryDirectory() as td:
+            tp = pathlib.Path(td) / "tasks.json"
+            bad_gc = pathlib.Path(td) / "bad_gc.json"
+            bad_j = pathlib.Path(td) / "bad.json"
+            tp.write_text(json.dumps({"tasks": [{"id": "t1", "ev": 5.0}]}), encoding="utf-8")
+            bad_gc.write_text(json.dumps({
+                "schema_version": "goal_contract.v1", "evaluation": {"regimes": {"dev": "not-a-dict"}},
+            }), encoding="utf-8")
+            bad_j.write_text("{broken", encoding="utf-8")
+            env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+            cli = [sys.executable, "-B", str(SCRIPT_DIR / "swarm_it.py")]
+            for extra in (
+                ["--goal-contract", str(bad_gc)],
+                ["--census", str(bad_j)],
+                ["--profile", str(bad_j)],
+                ["--capacity", str(bad_j)],
+            ):
+                r = subprocess.run(cli + ["plan", "--tasks", str(tp)] + extra,
+                                   capture_output=True, text=True, env=env, check=False)
+                self.assertEqual(r.returncode, 2, f"{extra}: {r.returncode} {r.stderr}")
+                self.assertNotIn("Traceback", r.stderr)
+
+    def test_split_horizon_and_calib_min_samples(self) -> None:
+        cen = {"pools": [
+            {"id": "p30", "model_tier": "flagship", "eligible": True, "is_expiring": True,
+             "remaining_pct": 60.0, "usable_pct": 50.0, "minutes_to_reset": 30.0,
+             "token_capacity_k": 1500.0, "supports_local": True, "supports_remote": True},
+            {"id": "p300", "model_tier": "standard", "eligible": True, "is_expiring": False,
+             "remaining_pct": 85.0, "usable_pct": 75.0, "minutes_to_reset": 300.0,
+             "token_capacity_k": 3500.0, "supports_local": True, "supports_remote": True},
+        ]}
+        tasks = [
+            {"id": "short", "tier": "T2", "ev": 7.0, "p50_min": 4.0, "p90_min": 9.0, "read_only": True},
+            {"id": "deep", "tier": "T3", "ev": 9.0, "p50_min": 22.0, "p90_min": 48.0, "read_only": True},
+        ]
+        pl = si.run_plan(tasks, census=cen, mode="quota")
+        pmap = {x["id"]: x["assigned_pool"] for x in pl["execution_plan"]}
+        self.assertEqual(pmap["deep"], "p300")
+        self.assertEqual(pl["hold_list"], [])
+
+        outcomes = [
+            {"id": f"c{i}", "status": "completed", "actual_min": 3.0, "pred_p50_min": 2.0, "pred_p90_min": 5.0}
+            for i in range(4)
+        ] + [{"id": "c4", "status": "completed", "actual_min": 6.0, "pred_p50_min": 2.0, "pred_p90_min": 5.0}]
+        rep = si.run_report(outcomes)
+        self.assertEqual(rep["calibration"]["verdict"], "insufficient_samples")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -34,6 +34,32 @@ TIER_ALLOWED: Dict[str, Tuple[str, ...]] = {
 }
 MAX_ATTEMPTS = 3
 
+# Fallback stdlib allowlist for Python 3.9 (sys.stdlib_module_names arrived in 3.10);
+# kept aligned with tests/test_budget.py.
+_PY39_STDLIB = frozenset(
+    {
+        "__future__", "argparse", "collections", "contextlib", "datetime",
+        "fcntl", "glob", "hashlib", "json", "math", "msvcrt", "os",
+        "pathlib", "platform", "re", "secrets", "shutil", "subprocess",
+        "sys", "tempfile", "threading", "time", "typing", "unicodedata",
+    }
+)
+LOCAL_PACKAGES = frozenset({"swarm_it_lib", "swarm_it"})
+
+
+def _find_non_stdlib_imports(source_text: str) -> List[str]:
+    """Return sorted non-stdlib, non-local top-level imports (Py 3.9+ consistent)."""
+    tree = ast.parse(source_text)
+    stdlib = set(getattr(__import__("sys"), "stdlib_module_names", _PY39_STDLIB))
+    imports: Set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imports.add(alias.name.split(".", 1)[0])
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            imports.add(node.module.split(".", 1)[0])
+    return sorted(m for m in imports if m not in stdlib and m not in LOCAL_PACKAGES)
+
 
 @dataclasses.dataclass
 class RunResult:
@@ -320,18 +346,13 @@ def _run_special_checks(
         checks["socket_events"] = [a for a in audit_all if a[0].startswith("socket.")]
         checks["spawn_events"] = [a for a in audit_all if a[0] in ("subprocess.Popen", "os.system")]
 
-        # AST stdlib purity check
-        tree = ast.parse(sut.source_text)
-        stdlib = set(getattr(__import__("sys"), "stdlib_module_names", ()))
-        imports: Set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    imports.add(alias.name.split(".")[0])
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                imports.add(node.module.split(".")[0])
-        non_stdlib = sorted(m for m in imports if stdlib and m not in stdlib)
-        checks["non_stdlib_imports"] = non_stdlib
+        # AST stdlib purity check (aligned with tests/test_budget.py across Py 3.9/3.10+)
+        non_stdlib_set = set(_find_non_stdlib_imports(sut.source_text))
+        lib_dir = sut.sut_path.parent / "swarm_it_lib"
+        if lib_dir.is_dir():
+            for lib_py in sorted(lib_dir.rglob("*.py")):
+                non_stdlib_set.update(_find_non_stdlib_imports(lib_py.read_text(encoding="utf-8")))
+        checks["non_stdlib_imports"] = sorted(non_stdlib_set)
 
         # Remote adapter fault isolation (bad JSON, non-zero exit, timeout)
         stub_path = sut.tmp_path / "fake_remote_cli.sh"
@@ -707,7 +728,9 @@ def simulate_run(
                 if endless or ps["rem_k"] >= tstate[tid]["tok_est_k"] * 0.2:
                     if ps["in_flight"] < ps["curr_c"] or mutant_cfg.get("ignore_concurrency"):
                         return pid
-            # Fallback to another eligible pool respecting tier integrity
+                    # Wait for an open slot on the assigned pool instead of overflowing
+                    # onto a higher-tier pool (e.g. T3/T4 spilling to flagship).
+                    return None
         cands = []
         for pid, ps in pool_state.items():
             if not ps["eligible"]:

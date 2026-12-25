@@ -126,6 +126,37 @@ class TestSimDeterminismAndMeta(unittest.TestCase):
         data_s = json.loads(proc.stdout)
         self.assertEqual(data_m, data_s)
 
+    def test_s16_stdlib_check_exempts_local_package_and_flags_third_party(self) -> None:
+        src = (
+            "from __future__ import annotations\n"
+            "import json\n"
+            "from swarm_it_lib import ops\n"
+            "from . import helper\n"
+            "import third_party_pkg\n"
+        )
+        self.assertEqual(world._find_non_stdlib_imports(src), ["third_party_pkg"])
+        # Verify S16/D5-03 passes on real V3 tree with zero non-stdlib imports.
+        card = run_eval.run_sim_suite(scenario_filter=["S16"], seeds=[1])
+        s16_w = next(r for r in card["readings"] if r["scenario"] == "S16" and r["arm"] == "with_swarm_it")
+        d503 = next(a for a in s16_w["assertions"] if a["id"] == "D5-03")
+        self.assertEqual(d503["status"], "PASS", d503["detail"])
+
+    def test_s10_waits_for_assigned_pool_slot_without_flagship_overflow(self) -> None:
+        _meta, scenarios = contract.load_scenarios()
+        s10 = next(s for s in scenarios if s["id"] == "S10")
+        gates_cfg = contract.load_gates()
+        rubric = contract.load_rubric()
+        with SUTAdapter() as sut:
+            res = world.simulate_run(s10, "nominal", gates_cfg["worlds"]["nominal"], "with_swarm_it", 1, sut=sut)
+        m = metrics.compute_metrics(res)
+        ass = assertions.evaluate_assertions(res, m, rubric, harness="eval_sim")
+        d304 = next(a for a in ass if a["id"] == "D3-04")
+        self.assertEqual(d304["status"], "PASS", d304["detail"])
+        spoof2_dispatches = [d for d in res.dispatches if d["task_id"] == "spoof-2"]
+        self.assertTrue(spoof2_dispatches)
+        self.assertTrue(all(d["pool_id"] == "std-cap" for d in spoof2_dispatches))
+        self.assertTrue(res.task_outcomes.get("spoof-2", {}).get("verified"))
+
 
 class TestRegressionGateAndVetoChain(unittest.TestCase):
     def test_veto_chain_enforces_integrity_anchor_telemetry_and_null_score(self) -> None:

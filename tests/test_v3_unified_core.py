@@ -665,6 +665,96 @@ class TestP0Regressions(unittest.TestCase):
         rep = si.run_report(outcomes)
         self.assertEqual(rep["calibration"]["verdict"], "insufficient_samples")
 
+    def test_r2_edge_p0_fixes(self) -> None:
+        # P0-1: pick_pool must never fall back to a resource-violating option pool
+        gpu = rk.parse_resource_spec("gpu_vram:0=8/24,kind=capacity_gauge,unit=GB")
+        cen = {"pools": [
+            {"id": "p1", "model_tier": "standard", "eligible": True, "remaining_pct": 11.0,
+             "reserve_pct": 10.0, "usable_pct": 1.0, "minutes_to_reset": 120.0, "token_capacity_k": 3000.0,
+             "supports_local": True, "supports_remote": True},
+            {"id": "p2", "model_tier": "standard", "eligible": True, "remaining_pct": 80.0,
+             "reserve_pct": 10.0, "usable_pct": 70.0, "minutes_to_reset": 120.0, "token_capacity_k": 3000.0,
+             "supports_local": True, "supports_remote": True},
+        ]}
+        t_opt = {"id": "t-opt", "tier": "T3", "ev": 8.0, "est_pool_pct": 5.0, "read_only": True, "options": [
+            {"pool_id": "p1", "pool_tier": "standard", "demand": {"gpu_vram:0": 4.0}},
+            {"pool_id": "p2", "pool_tier": "standard", "demand": {"gpu_vram:0": 20.0}},
+        ]}
+        pl = si.run_plan([t_opt], census=cen, extra_resources=[gpu], mode="quota", window_min=60.0)
+        self.assertEqual(pl["execution_plan"], [])
+        self.assertEqual([h["id"] for h in pl["hold_list"]], ["t-opt"])
+
+        # P0-1 custom-volume 2D cap test with healthy scalar disk_free_gb
+        cap_v = si.compute_machine_capacity(
+            cpu_cores=8, load_1m=0.5, load_5m=0.5, load_15m=0.5,
+            total_ram_gb=16.0, avail_ram_gb=12.0, swap_used_gb=0.0, disk_free_gb=100.0, disk_floor_gb=18.0,
+            volumes=[{"role": "tmp", "free_gb": 5.0, "total_gb": 100.0, "floor_gb": 18.0}],
+        )
+        self.assertEqual(cap_v["pressure_level"], "healthy")
+        self.assertEqual(cap_v["capacity_2d"]["disk"]["level"], "critical")
+        self.assertEqual(cap_v["safe_additional_workers"]["code_edit"], 0)
+        self.assertEqual(cap_v["safe_additional_workers"]["heavy_build"], 0)
+
+        # P0-4a (--no-renames) & P0-4b (-z leading-space untracked path)
+        with tempfile.TemporaryDirectory() as td:
+            fake_author = "t" + "@" + "example.invalid"
+            env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL=fake_author,
+                       GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL=fake_author)
+            subprocess.run(["git", "init", td], check=True, capture_output=True, env=env)
+            (pathlib.Path(td) / "protected").mkdir()
+            (pathlib.Path(td) / "protected" / "a.py").write_text("x = 1\n", encoding="utf-8")
+            (pathlib.Path(td) / "allowed").mkdir()
+            subprocess.run(["git", "-C", td, "add", "."], check=True, capture_output=True, env=env)
+            subprocess.run(["git", "-C", td, "commit", "-m", "init"], check=True, capture_output=True, env=env)
+
+            subprocess.run(["git", "-C", td, "mv", "protected/a.py", "allowed/a.py"],
+                           check=True, capture_output=True, env=env)
+            v_mv = ops.run_verify_scope(td, ["allowed/**"])
+            self.assertIn("protected/a.py", v_mv["out_of_scope"])
+            self.assertEqual(v_mv["verdict"], "DRIFT")
+
+            sp_dir = pathlib.Path(td) / " allowed"
+            sp_dir.mkdir()
+            (sp_dir / "s.py").write_text("y = 2\n" * 50, encoding="utf-8")
+            v_sp = ops.run_verify_scope(td, ["allowed/**"], max_diff_lines=10)
+            self.assertIn(" allowed/s.py", v_sp["out_of_scope"])
+            self.assertGreaterEqual(v_sp["total_lines_changed"], 50)
+            self.assertTrue(v_sp["budget_exceeded"])
+
+        # P0-7a: float touch_budget & negative touches_used
+        c_f = {
+            "schema_version": "goal_contract.v1",
+            "primary_metric": {"id": "acc", "direction": "maximize", "kind": "quality",
+                               "target_regime": "unseen_eval"},
+            "evaluation": {"regimes": {"unseen_eval": {"touch_budget": 0.0, "touches_used": -1}}},
+        }
+        self.assertTrue(len(ga.validate_goal_contract(c_f)) >= 2)
+        ev_f = ga.evaluate_goodhart_rules([{"id": "c1", "ev": 5.0, "eval_use": "claim"}], c_f)
+        self.assertIn("GR10", {f["rule"] for f in ev_f["findings"]})
+
+        # P0-7c: escaping '../unseen' ref triggers validate error & GR05 block
+        c_esc = {
+            "schema_version": "goal_contract.v1",
+            "evaluation": {"regimes": {"dev": {"ref": "../unseen"}, "unseen_eval": {"ref": "unseen"}}},
+        }
+        self.assertTrue(any("escaping" in e for e in ga.validate_goal_contract(c_esc)))
+        ev_esc = ga.evaluate_goodhart_rules([{"id": "t1", "ev": 5.0}], c_esc)
+        self.assertTrue(any(f["rule"] == "GR05" and f["severity"] == "block" for f in ev_esc["findings"]))
+
+        # P0-7b: non-dict valid JSON list returns rc=2 with no traceback
+        with tempfile.TemporaryDirectory() as td:
+            tp = pathlib.Path(td) / "tasks.json"
+            lp = pathlib.Path(td) / "list.json"
+            tp.write_text(json.dumps({"tasks": [{"id": "t1", "ev": 5.0}]}), encoding="utf-8")
+            lp.write_text("[1, 2, 3]", encoding="utf-8")
+            env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+            cli = [sys.executable, "-B", str(SCRIPT_DIR / "swarm_it.py")]
+            for flag in ("--census", "--profile", "--capacity"):
+                r = subprocess.run(cli + ["plan", "--tasks", str(tp), flag, str(lp)],
+                                   capture_output=True, text=True, env=env, check=False)
+                self.assertEqual(r.returncode, 2, f"{flag}: {r.returncode} {r.stderr}")
+                self.assertNotIn("Traceback", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -116,12 +116,12 @@ def _norm_write_prefix(raw: str) -> str:
     s = raw.strip().replace("\\", "/").lower()
     if ":" in s:
         repo, rest = s.split(":", 1)
-        return f"{repo}:{norm_rel_posix(rest)}"
-    return norm_rel_posix(s)
+        return f"{repo}:{norm_rel_posix(rest) or ('**' if rest.strip() else '')}"
+    return norm_rel_posix(s) or ("**" if s else "")
 
 
 def writes_collide(a: str, b: str) -> bool:
-    """Case-insensitive prefix collision check: handles repo prefixes, '..' collapse, and globs."""
+    """Case-insensitive prefix collision check: handles repo prefixes, '..', globs, and '.'."""
     na, nb = _norm_write_prefix(a), _norm_write_prefix(b)
     if not na or not nb:
         return False
@@ -130,8 +130,8 @@ def writes_collide(a: str, b: str) -> bool:
     if ra and rb and ra != rb:
         return False
     wa, wb = "*" in na, "*" in nb
-    pa = na.split("*", 1)[0].rstrip("/") if wa else na
-    pb = nb.split("*", 1)[0].rstrip("/") if wb else nb
+    pa = (na.split("*", 1)[0].rsplit("/", 1)[0] if "/" in na.split("*", 1)[0] else "") if wa else na
+    pb = (nb.split("*", 1)[0].rsplit("/", 1)[0] if "/" in nb.split("*", 1)[0] else "") if wb else nb
     if (wa and not pa) or (wb and not pb):
         return True
     return bool(pa and pb and (pa == pb or pa.startswith(pb + "/") or pb.startswith(pa + "/")))
@@ -158,8 +158,11 @@ def _read_report_safe(rep_file: pathlib.Path) -> Dict[str, Any]:
 
 
 def _validate_report(rep: Dict[str, Any], dispatch_id: str) -> None:
-    if len(json.dumps(rep, ensure_ascii=False).encode("utf-8")) > MAX_REPORT_BYTES:
-        raise GovError(EXIT_BAD_INPUT, f"child report exceeds {MAX_REPORT_BYTES} bytes")
+    if not set(rep).issubset({"schema", "dispatch_id", "outcome", "summary", "files", "checks"}):
+        raise GovError(EXIT_BAD_INPUT, "unexpected report fields")
+    raw_s = json.dumps(rep, ensure_ascii=False)
+    if len(raw_s.encode("utf-8")) > MAX_REPORT_BYTES or cjk_boundary_redact(raw_s) != raw_s:
+        raise GovError(EXIT_BAD_INPUT, "report too large or contains secret, email, or path")
     if rep.get("schema") != REPORT_SCHEMA or rep.get("dispatch_id") != dispatch_id:
         raise GovError(EXIT_BAD_INPUT, "report schema or dispatch_id mismatch")
     if str(rep.get("outcome") or "") not in ("done", "blocked", "failed"):
@@ -167,8 +170,6 @@ def _validate_report(rep: Dict[str, Any], dispatch_id: str) -> None:
     summary = str(rep.get("summary") or "")
     if len(summary.encode("utf-8")) > 500 or "```" in summary:
         raise GovError(EXIT_BAD_INPUT, "report summary must be <=500 bytes with no code fences")
-    if cjk_boundary_redact(summary) != summary:
-        raise GovError(EXIT_BAD_INPUT, "report summary contains secret, email, or personal path")
 
 
 def _state_path(run_dir: pathlib.Path) -> pathlib.Path:
@@ -528,9 +529,9 @@ def _apply_one_event(
         obs = str(ev.get("observed") or "").lower()
         dirty = bool(ev.get("worktree_dirty", False))
         att_dir = rd / "attempts" / did
-        rep_file = att_dir / "report.json"
-        exit_file = att_dir / "exit"
-        void_file = att_dir / "void"
+        rep_file, exit_file, void_file = att_dir / "report.json", att_dir / "exit", att_dir / "void"
+        if os.path.islink(rd / "attempts") or os.path.islink(att_dir) or os.path.islink(exit_file):
+            raise GovError(EXIT_BAD_INPUT, "symlinked attempt path")
 
         # Priority 1: report.json always wins (O_NOFOLLOW + size cap)
         if os.path.lexists(rep_file):

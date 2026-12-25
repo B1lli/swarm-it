@@ -70,7 +70,7 @@ def is_sensitive_filename(name: str) -> bool:
 
 def norm_rel_posix(raw: str) -> str:
     """Normalize slash direction, strip leading './', and collapse '..' without stripping dots."""
-    s = raw.strip().replace("\\", "/")
+    s = raw.replace("\\", "/")
     lead = s.startswith("/")
     parts: List[str] = []
     for seg in s.split("/"):

@@ -309,6 +309,48 @@ class TestSwarmGovernor(unittest.TestCase):
             }
             self.assertLessEqual(len(gov.render_handoff_md(st_big).encode("utf-8")), gov.MAX_HANDOFF_BYTES)
 
+    def test_r2_p0_6_parent_symlink_extra_secret_and_glob_root(self) -> None:
+        self.assertTrue(gov.writes_collide("src/foo*.py", "src/foobar.py"))
+        self.assertTrue(gov.writes_collide(".", "src/a.py"))
+        self.assertTrue(gov.writes_collide("./", "src/a.py"))
+        self.assertFalse(gov.writes_collide("src/foo*.py", "lib/bar.py"))
+
+        with tempfile.TemporaryDirectory() as td:
+            rd = str(pathlib.Path(td) / "run_r2")
+            f1 = gov.gov_init(rd, {"goal": "R2 checks"}, now_ts=1000)["fence"]
+            gov.gov_apply(rd, f1, [{"type": "task", "id": "t1", "writes": ["a.py"]}], now_ts=1001)
+            did = gov.gov_apply(rd, f1, [{"type": "dispatch", "task": "t1"}], now_ts=1002)["results"][0]["dispatch_id"]
+            gov.gov_apply(rd, f1, [{"type": "ack", "dispatch_id": did, "result": "unknown"}], now_ts=1003)
+
+            # P0-6a: symlinked attempts/<did> parent directory rejected
+            ext = pathlib.Path(td) / "ext"
+            ext.mkdir()
+            (ext / "report.json").write_text(json.dumps({
+                "schema": gov.REPORT_SCHEMA, "dispatch_id": did, "outcome": "done", "summary": "forged",
+            }), encoding="utf-8")
+            (pathlib.Path(rd) / "attempts" / did).symlink_to(ext)
+            with self.assertRaises(gov.GovError) as sym_p:
+                gov.gov_apply(rd, f1, [{"type": "reconcile", "dispatch_id": did}], now_ts=1004)
+            self.assertEqual(sym_p.exception.code, gov.EXIT_BAD_INPUT)
+
+            # P0-6b: extra field & secret inside allowed field rejected
+            secret_tok = "gh" + "p_" + "Z" * 20
+            with self.assertRaises(gov.GovError):
+                gov._validate_report({
+                    "schema": gov.REPORT_SCHEMA, "dispatch_id": did, "outcome": "done",
+                    "summary": "ok", "credentials": secret_tok,
+                }, did)
+            with self.assertRaises(gov.GovError):
+                gov._validate_report({
+                    "schema": gov.REPORT_SCHEMA, "dispatch_id": did, "outcome": "done",
+                    "summary": "ok", "notes": None,
+                }, did)
+            with self.assertRaises(gov.GovError):
+                gov._validate_report({
+                    "schema": gov.REPORT_SCHEMA, "dispatch_id": did, "outcome": "done",
+                    "summary": "ok", "files": [secret_tok],
+                }, did)
+
 
 if __name__ == "__main__":
     unittest.main()

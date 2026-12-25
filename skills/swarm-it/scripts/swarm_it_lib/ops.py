@@ -168,26 +168,26 @@ def run_verify_scope(
     gbase = ["git", "-c", "core.quotepath=false", "-C", str(root)]
     try:
         diff_names = subprocess.run(
-            [*gbase, "diff", "--name-only", base_ref, "--"],
+            [*gbase, "diff", "--name-only", "--no-renames", "-z", base_ref, "--"],
             capture_output=True, text=True, timeout=5.0, env=env, check=False,
         )
         untracked = subprocess.run(
-            [*gbase, "ls-files", "--others", "--exclude-standard"],
+            [*gbase, "ls-files", "--others", "--exclude-standard", "-z"],
             capture_output=True, text=True, timeout=5.0, env=env, check=False,
         )
         numstat = subprocess.run(
-            [*gbase, "diff", "--numstat", base_ref, "--"],
+            [*gbase, "diff", "--numstat", "--no-renames", "-z", base_ref, "--"],
             capture_output=True, text=True, timeout=5.0, env=env, check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         return _fail_scope("git_diff_failed", base_ref)
     if diff_names.returncode != 0 or untracked.returncode != 0 or numstat.returncode != 0:
         return _fail_scope("git_diff_failed", base_ref)
-    untracked_list = [ln.strip() for ln in untracked.stdout.splitlines() if ln.strip()]
-    changed = sorted({ln.strip() for ln in diff_names.stdout.splitlines() if ln.strip()} | set(untracked_list))
+    untracked_list = [p for p in untracked.stdout.split("\0") if p]
+    changed = sorted({p for p in diff_names.stdout.split("\0") if p} | set(untracked_list))
     total_lines = _count_untracked_lines(root, untracked_list)
-    for ln in numstat.stdout.splitlines():
-        parts = ln.split("\t")
+    for ln in numstat.stdout.split("\0"):
+        parts = ln.split("\t", 2)
         if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
             total_lines += int(parts[0]) + int(parts[1])
 

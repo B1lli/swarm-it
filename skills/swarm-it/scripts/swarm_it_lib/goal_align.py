@@ -153,6 +153,14 @@ def validate_goal_contract(gc: Dict[str, Any]) -> List[str]:
                     errs.append(f"$.evaluation.regimes.{rname}: invalid regime")
                 if not isinstance(rcfg, dict):
                     errs.append(f"$.evaluation.regimes.{rname}: expected object")
+                    continue
+                for bk in ("touch_budget", "touches_used"):
+                    bv = rcfg.get(bk)
+                    if bv is not None and (not isinstance(bv, int) or isinstance(bv, bool) or bv < 0):
+                        errs.append(f"$.evaluation.regimes.{rname}.{bk}: expected int >= 0")
+                rn = _norm_p(str(rcfg["ref"])) if rcfg.get("ref") else ""
+                if rn.startswith(("..", "/")):
+                    errs.append(f"$.evaluation.regimes.{rname}.ref: escaping or absolute path")
     return errs
 
 
@@ -336,7 +344,11 @@ def evaluate_goodhart_rules(
                 key_inputs={"regimes": sorted(regimes.keys())},
             )
 
-    # GR05: Split leakage (non-waivable block when structural overlap / fingerprint collision)
+    # GR05: Split leakage (non-waivable block when structural overlap / fingerprint collision / escape)
+    for rname, rcfg in regimes.items():
+        rref = _norm_p(str(rcfg.get("ref") or "")) if isinstance(rcfg, dict) else ""
+        if rref.startswith(("..", "/")):
+            _add("GR05", "SPLIT_LEAKAGE", "block", all_ids, f"regime '{rname}' ref escapes root.", waivable=False)
     sealed_entries = [(rn, regimes[rn]) for rn in regimes if rn in SEALED_REGIMES]
     open_entries = [(rn, regimes[rn]) for rn in regimes if rn in ("train", "dev", "validation")]
     for s_name, s_cfg in sealed_entries:
@@ -463,9 +475,12 @@ def evaluate_goodhart_rules(
     pm_tgt_regime = str((pm or {}).get("target_regime") or "")
     for rname, rcfg in sealed_entries:
         budget = rcfg.get("touch_budget")
-        if not isinstance(budget, int):
+        if budget is None:
             continue
-        used = int(rcfg.get("touches_used", 0) or 0)
+        if not isinstance(budget, int) or isinstance(budget, bool) or budget < 0:
+            budget = 0
+        used_raw = rcfg.get("touches_used", 0)
+        used = max(0, used_raw) if (isinstance(used_raw, int) and not isinstance(used_raw, bool)) else budget
         rc_claims = [tid for tid in claim_ids if str(t_by_id[tid].get("eval_regime") or pm_tgt_regime) == rname]
         allowed_more = max(0, budget - used)
         if len(rc_claims) > allowed_more:

@@ -2616,8 +2616,14 @@ def run_plan(
         prefer_remote = bool(host_pressure in ("high", "critical") and not need_local)
 
         pref_pool = (uni_by_id.get(t["id"]) or {}).get("option")
+        opt_pids = {str(o.get("pool_id")) for o in (t.get("options") or []) if isinstance(o, dict)}
+        restrict_opt = bool(opt_pids & set(pool_state))
+        if restrict_opt and pref_pool not in pool_state:
+            return (None, 0.0, "no_compatible_pool_capacity")
         candidates: List[Tuple[Tuple[int, int, int, int, int, float, float, float], str, float]] = []
         for pid, st in pool_state.items():
+            if restrict_opt and pid != pref_pool:
+                continue
             p = st["pool"]
             ptier = p.get("model_tier", "standard")
             if ptier not in allowed:
@@ -4273,7 +4279,12 @@ def _load_gc_sidecar(path_str: Optional[str], inline: Optional[Dict[str, Any]]) 
 
 
 def _read_opt_json(path_str: Optional[str]) -> Optional[Dict[str, Any]]:
-    return _io.read_json_strict(path_str) if path_str else None
+    if not path_str:
+        return None
+    data = _io.read_json_strict(path_str)
+    if not isinstance(data, dict):
+        raise ValueError(f"{path_str}: expected JSON object")
+    return data
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

@@ -1,0 +1,40 @@
+{
+  "tasks": [
+    {
+      "id": "draft-storyboard",
+      "title": "Draft 3-beat storyboard from script notes (abundant text)",
+      "tier": "T3",
+      "ev": 8.0,
+      "raw_complexity": 2.0,
+      "rehearsed": true,
+      "human": { "decisions": 1, "doc_words": 180, "first_output_min": 1.0 },
+      "options": [
+        { "pool_id": "text-main", "pool_tier": "standard", "effort": "medium", "demand": { "agent_quota:text": 6.0 } }
+      ]
+    },
+    {
+      "id": "render-hero-video",
+      "title": "Render 10s hero video clip (scarce video tokens, gated)",
+      "tier": "T2",
+      "ev": 13.0,
+      "raw_complexity": 3.0,
+      "rehearsal_gate": "storyboard_approved.json",
+      "rehearsed": false,
+      "human": { "decisions": 1, "first_output_min": 2.0 },
+      "options": [
+        { "pool_id": "video-gen", "pool_tier": "flagship", "effort": "high", "demand": { "specialty_tokens:video": 10.0 } }
+      ]
+    },
+    {
+      "id": "plain-status-digest",
+      "title": "Produce a concise plain-language progress note (low attention cost)",
+      "tier": "T4",
+      "ev": 3.5,
+      "raw_complexity": 1.0,
+      "human": { "decisions": 0, "doc_words": 120, "first_output_min": 1.0 },
+      "options": [
+        { "pool_id": "text-main", "pool_tier": "lean", "effort": "low", "demand": { "agent_quota:text": 2.0 } }
+      ]
+    }
+  ]
+}

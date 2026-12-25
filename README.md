@@ -7,9 +7,50 @@
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB.svg)](https://www.python.org/)
 [![Dependencies: Zero](https://img.shields.io/badge/dependencies-zero%20stdlib%20only-brightgreen.svg)]()
 
+**Free & open-source (MIT) · Pure Python 3.9+ stdlib · Zero dependencies**
+
 **Finish faster when time is tight. Waste nothing when quotas are about to reset.**
 
-`swarm-it` is a zero-dependency, host-safe, privacy-preserving **Agent Skill & CLI** for orchestrating parallel AI coding agents across whatever tools you already have (**Claude Code**, **Codex CLI**, **Gemini CLI / Antigravity**, or any custom API/pool).
+`swarm-it` is a zero-dependency, host-safe, privacy-preserving **Agent Skill & CLI** for orchestrating parallel AI agents across whatever tools you already have (**Claude Code**, **Codex CLI**, **Gemini CLI / Antigravity**, or any custom API/pool).
+
+### 10-Second Install & Try
+
+```bash
+git clone https://github.com/B1lli/swarm-it.git && cd swarm-it
+# Pick your agent (macOS / Linux):
+mkdir -p ~/.claude/skills        && cp -R skills/swarm-it ~/.claude/skills/        # Claude Code
+mkdir -p ~/.codex/skills         && cp -R skills/swarm-it ~/.codex/skills/         # Codex CLI
+mkdir -p ~/.gemini/config/skills && cp -R skills/swarm-it ~/.gemini/config/skills/ # Antigravity / Gemini CLI
+# Run immediately (zero install, zero __pycache__):
+PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py doctor
+PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py quickstart --tasks examples/sample_tasks.json --mode speed --format md
+```
+
+### Reproducible A/B Eval (`eval_sim`, 0-Token, 22 Scenarios)
+
+Verified locally on deterministic virtual scenarios (no cherry-picking, no hidden prompts):
+
+| Arm | Assertion Pass Rate | Admissible / Vetoes | Vs `swarm-it` V3 |
+| :--- | :---: | :---: | :--- |
+| **`with_swarm_it` (V3)** | **`100.0%`** | **`True` (0 vetoes)** | Speed `0.886` / Quota `0.909` / 0 host overload |
+| `with_swarm_it` (`v1.0.0`) | `99.2%` | `False` (`VETOED`) | Pre-V3 baseline |
+| `naive_serial` | `93.2%` | `False` | V3: **`2.16x` wall-clock speedup + `1.09x` ROI** (`16/17` wins; baseline `36m` disk overload on `S06`) |
+| `naive_uncontrolled_parallel` | `90.2%` | `False` | V3: **`1.15x` ROI** (`0` overload vs **`29m` CPU / `12m` disk overload**) |
+| `naive_fifo_concurrent` | `89.4%` | `False` | V3: **`1.14x` ROI** (`0` overload vs `29m` CPU / `12m` disk overload) |
+
+> **Reproduce it yourself in ~1s** (pure stdlib, 0 API tokens):
+> `PYTHONDONTWRITEBYTECODE=1 python3 -B evals/run_eval.py sim` · `evals/run_eval.py meta` (**10/10** sabotage mutants killed).
+> Raw M01 speedup vs `naive_uncontrolled_parallel` is `0.70x` because that baseline ignores host CPU/disk safety floors (`EFFECT_FLOOR_BREACH` disclosure kept visible in the scorecard).
+
+### What's New in V3
+
+- **2D orthogonal `(compute, disk)` host probes**: disk-hot never masquerades as CPU-hot (`capacity`, `doctor`).
+- **Unified Purpose × Multi-Dimensional Resource kernel**: `deadline_sprint`, `expiring_harvest`, **`attention_first`** (plain-human mode protecting human attention/patience), `budget_strict`, `specialty_conserve` (`pre_spend_rehearsal` before burning scarce video/specialty tokens), and `auto`. Try [`examples/sample_multimodal_tasks.json`](examples/sample_multimodal_tasks.json)!
+- **Independent CAS-fenced Swarm Governor**: epoch-fenced control plane (no TTL split-brain), `dispatch_unknown` triple barrier, unified 30m/50m monitoring.
+- **Stage -1 Goal Alignment & Anti-Goodhart**: `goal_contract.v1`, `GR01`–`GR12`, opt-in read-only L1 anchor harvest.
+- **Operator Ergonomics**: `doctor`, `plan --dry-run` (blast-radius card), `explain`, `verify-scope` (0-token `git diff` audit), and `report --card`.
+
+Need Cursor, Windsurf, Aider, Roo Code, or Kimi support? Open an [Adapter Request](.github/ISSUE_TEMPLATE/adapter_request.md) or PR!
 
 It treats **two goals as first-class citizens**:
 
@@ -105,6 +146,20 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" plan --tasks examples/sample_tasks.jso
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" suggest-fillers --repo . --window-min 25 --tier flagship --format md
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" pace --prev-census /tmp/census.json --curr-census /tmp/census.json --elapsed-min 30 --format md
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" report --outcomes examples/sample_outcomes.jsonl --before-census /tmp/census.json --format md
+
+# 3) Non-code / multimodal example (abundant text + scarce video + human attention protection)
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" plan --tasks examples/sample_multimodal_tasks.json \
+  --endless-quota --resource-profile attention_first \
+  --resource agent_quota:text=90/100,unlimited=true \
+  --resource specialty_tokens:video=20/100,floor=10,kind=consumable,unit=sec \
+  --resource human_attention=12/30,kind=cognitive_budget,unit=min \
+  --resource human_patience=6/15,kind=cognitive_budget,unit=min --format md
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" explain --tasks examples/sample_multimodal_tasks.json \
+  --task-id render-hero-video --profile attention_first \
+  --resource agent_quota:text=90/100,unlimited=true \
+  --resource specialty_tokens:video=20/100,floor=10,kind=consumable,unit=sec \
+  --resource human_attention=12/30,kind=cognitive_budget,unit=min \
+  --resource human_patience=6/15,kind=cognitive_budget,unit=min --format json
 ```
 
 ### Optional: Remote / Custom Resource Inventory

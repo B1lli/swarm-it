@@ -39,7 +39,7 @@ AST_BUDGETS = {
 DOC_BYTE_BUDGETS = {
     "AGENTS.md": 4096,
     "CONTRIBUTING.md": 3072,
-    "skills/swarm-it/SKILL.md": 10240,
+    "skills/swarm-it/SKILL.md": 4096,
     "skills/swarm-it/references/framework.md": 8192,
     "skills/swarm-it/references/governor.md": 3584,
     "skills/swarm-it/references/goal-alignment.md": 3584,

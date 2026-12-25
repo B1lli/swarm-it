@@ -7,9 +7,50 @@
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB.svg)](https://www.python.org/)
 [![Dependencies: Zero](https://img.shields.io/badge/dependencies-zero%20stdlib%20only-brightgreen.svg)]()
 
+**免费开源 (MIT) · 纯 Python 3.9+ 标准库 · 零第三方依赖**
+
 **急的时候压短墙钟时间，有余量的时候把临期额度吃干榨净。**
 
-`swarm-it` 是一个**零第三方依赖、本机负载安全、默认隐私脱敏**的开源 Agent Skill 与 CLI 工具，专为并发调度手头的 AI 编程智能体而生——开箱默认支持**“御三家” CLI（Claude Code / Codex CLI / Gemini CLI & Antigravity）**及任意自定义 API/订阅池，**有什么用什么，零私有远端依赖假设**。
+`swarm-it` 是一个**零第三方依赖、本机负载安全、默认隐私脱敏**的开源 Agent Skill 与 CLI 工具，专为并发调度手头的 AI 智能体而生——开箱默认支持**“御三家” CLI（Claude Code / Codex CLI / Gemini CLI & Antigravity）**及任意自定义 API/订阅池，**有什么用什么，零私有远端依赖假设**。
+
+### 10 秒即装即用
+
+```bash
+git clone https://github.com/B1lli/swarm-it.git && cd swarm-it
+# 按需复制进你的 Agent（macOS / Linux）：
+mkdir -p ~/.claude/skills        && cp -R skills/swarm-it ~/.claude/skills/        # Claude Code
+mkdir -p ~/.codex/skills         && cp -R skills/swarm-it ~/.codex/skills/         # Codex CLI
+mkdir -p ~/.gemini/config/skills && cp -R skills/swarm-it ~/.gemini/config/skills/ # Antigravity / Gemini CLI
+# 立刻开跑（零安装、零 __pycache__）：
+PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py doctor
+PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py quickstart --tasks examples/sample_tasks.json --mode speed --format md
+```
+
+### 可复现 A/B 真实 Eval 读数（0-Token · 全量 22 场景 `eval_sim`）
+
+全部读数由确定性虚拟场景实测产出，一键开源复现、绝不注水：
+
+| 对照臂 | 断言通过率 | 可采纳 / 否决 | 相对 `swarm-it` V3 |
+| :--- | :---: | :---: | :--- |
+| **`with_swarm_it`（V3）** | **`100.0%`** | **`True`（0 否决）** | Speed `0.886` / Quota `0.909` / 0 本机过载 |
+| `with_swarm_it`（`v1.0.0`） | `99.2%` | `False`（`VETOED`） | V1 旧版基线 |
+| `naive_serial` | `93.2%` | `False` | V3：**`2.16x` 墙钟提速 + `1.09x` ROI**（`16/17` 胜；基线 `S06` 磁盘过载 `36m`） |
+| `naive_uncontrolled_parallel` | `90.2%` | `False` | V3：**`1.15x` ROI**（`0` 过载 vs 对方 **`29m` CPU / `12m` 磁盘过载**） |
+| `naive_fifo_concurrent` | `89.4%` | `False` | V3：**`1.14x` ROI**（`0` 过载 vs 对方 `29m` CPU / `12m` 磁盘过载） |
+
+> **~1 秒本地一键复现**（零 API Token）：
+> `PYTHONDONTWRITEBYTECODE=1 python3 -B evals/run_eval.py sim` · `evals/run_eval.py meta`（**10/10** 变异体全击杀）。
+> 对比 `naive_uncontrolled_parallel` 的原始 M01 速度比 `0.70x` 系对方绕过 CPU/磁盘安全底线所致（计分卡保留 `EFFECT_FLOOR_BREACH` 如实披露）。
+
+### V3 核心新能力
+
+- **2D 正交 `(compute, disk)` 负载探测**：磁盘爆红不再被误判为 CPU 过载（`capacity`、`doctor`）。
+- **目的 × 多维资源统一内核**：支持 `deadline_sprint`、`expiring_harvest`、**`attention_first`**（保护人类注意力/耐心的“说人话”模式）、`budget_strict`、`specialty_conserve`（特种稀缺配额 `pre_spend_rehearsal` 预演门）与 `auto`。可直接体验 [`examples/sample_multimodal_tasks.json`](examples/sample_multimodal_tasks.json)！
+- **独立 CAS 代际围栏 Swarm Governor**：无 TTL 防脑裂、`dispatch_unknown` 三重屏障、统一 30m/50m 监控。
+- **Stage -1 目标对齐与反 Goodhart**：`goal_contract.v1`、`GR01`–`GR12`、只读 L1 锚点抓取。
+- **顺手体验套件**：`doctor`、`plan --dry-run`（爆炸半径预演卡）、`explain`、`verify-scope`（0-token `git diff` 越权核查）、`report --card`。
+
+想接入 Cursor / Windsurf / Aider / Roo Code / Kimi？欢迎提交 [Adapter 需求模板](.github/ISSUE_TEMPLATE/adapter_request.md) 或 PR！
 
 它把**两种诉求都做成第一公民模式**：
 
@@ -105,6 +146,20 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" plan --tasks examples/sample_tasks.jso
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" suggest-fillers --repo . --window-min 25 --tier flagship --format md
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" pace --prev-census /tmp/census.json --curr-census /tmp/census.json --elapsed-min 30 --format md
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" report --outcomes examples/sample_outcomes.jsonl --before-census /tmp/census.json --format md
+
+# 3) 非代码 / 多模态示例（充裕文本 + 稀缺视频 + 人类注意力保护）
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" plan --tasks examples/sample_multimodal_tasks.json \
+  --endless-quota --resource-profile attention_first \
+  --resource agent_quota:text=90/100,unlimited=true \
+  --resource specialty_tokens:video=20/100,floor=10,kind=consumable,unit=sec \
+  --resource human_attention=12/30,kind=cognitive_budget,unit=min \
+  --resource human_patience=6/15,kind=cognitive_budget,unit=min --format md
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" explain --tasks examples/sample_multimodal_tasks.json \
+  --task-id render-hero-video --profile attention_first \
+  --resource agent_quota:text=90/100,unlimited=true \
+  --resource specialty_tokens:video=20/100,floor=10,kind=consumable,unit=sec \
+  --resource human_attention=12/30,kind=cognitive_budget,unit=min \
+  --resource human_patience=6/15,kind=cognitive_budget,unit=min --format json
 ```
 
 ### 可选步骤：远端 / 自定义资源盘点

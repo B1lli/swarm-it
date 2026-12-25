@@ -36,6 +36,17 @@ import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+_SCRIPT_DIR = str(pathlib.Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from swarm_it_lib import goal_align as _ga  # noqa: E402
+from swarm_it_lib import governor as _gov  # noqa: E402
+from swarm_it_lib import io_safety as _io  # noqa: E402
+from swarm_it_lib import ops as _ops  # noqa: E402
+from swarm_it_lib import probes_2d as _p2d  # noqa: E402
+from swarm_it_lib import resource_kernel as _rk  # noqa: E402
+
 REMOTE_CLI_ENV = "SWARM_IT_REMOTE_CLI"
 DEFAULT_RESERVE_HINT_PCT = 15.0
 DEFAULT_IDLE_GAP_SEC = 1800.0
@@ -336,11 +347,7 @@ def _portable_script_hint() -> str:
 
 
 def atomic_write_text(path: str, text: str) -> None:
-    p = pathlib.Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(p)
+    _io.atomic_write_text_durable(path, text)
 
 
 def _is_sensitive_path(rel_posix: str) -> bool:
@@ -468,6 +475,12 @@ def compute_machine_capacity(
     wave0_ratio: float = DEFAULT_WAVE0_RATIO,
     wave0_max: int = DEFAULT_WAVE0_MAX,
     now_ts: Optional[float] = None,
+    blocked_ewma: float = 0.0,
+    swap_out_mbps: float = 0.0,
+    prev_hog_samples: int = 0,
+    volumes: Optional[Sequence[Dict[str, Any]]] = None,
+    io_stress: Optional[float] = None,
+    io_mode: str = "degraded_ledger_only",
 ) -> Dict[str, Any]:
     """Deterministic host headroom & safe incremental concurrency estimator."""
     now = now_ts if now_ts is not None else dt.datetime.now(dt.timezone.utc).timestamp()
@@ -537,6 +550,25 @@ def compute_machine_capacity(
         )
 
     remote_overflow = pressure in ("high", "critical") or safe_workers["code_edit"] <= 1
+    eff_vols = list(volumes) if volumes else [
+        {"role": "workspace", "free_gb": disk_free_gb,
+         "total_gb": max(disk_free_gb * 2.0, 100.0), "floor_gb": disk_floor_gb}
+    ]
+    cap_2d = _p2d.evaluate_2d_capacity(
+        cpu_cores=cores,
+        load_1m=load_1m,
+        load_5m=load_5m,
+        total_ram_gb=total_ram_gb,
+        avail_ram_gb=avail_ram_gb,
+        swap_used_gb=swap_used_gb,
+        blocked_ewma=blocked_ewma,
+        swap_out_mbps=swap_out_mbps,
+        hog_count=len(ps.get("cpu_hogs") or []),
+        prev_hog_samples=prev_hog_samples,
+        volumes=eff_vols,
+        io_stress=io_stress,
+        io_mode=io_mode,
+    )
 
     return {
         "schema_version": "swarm-it.capacity.v1",
@@ -563,6 +595,7 @@ def compute_machine_capacity(
             "reserve_ram_gb": reserve_ram,
         },
         "pressure_level": pressure,
+        "capacity_2d": cap_2d,
         "reasons": reasons,
         "safe_additional_workers": safe_workers,
         "wave0_vanguard_budget": {
@@ -625,6 +658,9 @@ def probe_machine_capacity(
 
     ps_out = _run_cmd_text(["ps", "-eo", "pcpu,rss,comm"])
     ps_summary = _parse_ps_summary(ps_out) if ps_out else {"active_process_counts": {}, "cpu_hogs": []}
+    blocked_ewma = _p2d.probe_linux_procs_blocked()
+    io_stress, io_mode = _p2d.probe_linux_io_stress()
+    vols = _p2d.probe_volumes([("workspace", expanded)])
 
     return compute_machine_capacity(
         cpu_cores=cores,
@@ -640,6 +676,10 @@ def probe_machine_capacity(
         wave0_ratio=wave0_ratio,
         wave0_max=wave0_max,
         now_ts=now_ts,
+        blocked_ewma=blocked_ewma,
+        volumes=vols,
+        io_stress=io_stress,
+        io_mode=io_mode,
     )
 
 
@@ -998,7 +1038,9 @@ def _parse_custom_jsonl(path: str) -> List[Dict[str, Any]]:
                     {
                         "source": str(obj.get("source") or "custom"),
                         "duration_min": dur_min,
-                        "wall_min": float(obj["wall_min"]) if isinstance(obj.get("wall_min"), (int, float)) else dur_min,
+                        "wall_min": (
+                            float(obj["wall_min"]) if isinstance(obj.get("wall_min"), (int, float)) else dur_min
+                        ),
                         "tokens": tok_val,
                         "steps": int(obj.get("steps", 0) or 0),
                         "tool_calls": int(obj.get("tool_calls", 0) or 0),
@@ -1252,7 +1294,11 @@ def _enrich_pool(raw: Dict[str, Any], now_ts: float, default_reserve_pct: float)
         target_burn_pct_per_hr = round(usable_pct / (minutes_to_reset / 60.0), 2)
 
     is_expiring = bool(pool.get("is_expiring", False))
-    if minutes_to_reset is not None and minutes_to_reset <= DEFAULT_EXPIRING_HORIZON_MIN and (usable_pct or 0.0) >= 10.0:
+    if (
+        minutes_to_reset is not None
+        and minutes_to_reset <= DEFAULT_EXPIRING_HORIZON_MIN
+        and (usable_pct or 0.0) >= 10.0
+    ):
         is_expiring = True
 
     urgency_factor = 1.0
@@ -1423,7 +1469,11 @@ def probe_remote_queue_quota(mb_cli: str, timeout_sec: float = 10.0) -> Tuple[Li
     expanded = os.path.expanduser(mb_cli)
     if not os.path.isfile(expanded):
         return ([], ["queue_cli_not_found"])
-    cmd = ["node", expanded, "quota", "status"] if expanded.endswith((".js", ".mjs", ".cjs")) else [expanded, "quota", "status"]
+    cmd = (
+        ["node", expanded, "quota", "status"]
+        if expanded.endswith((".js", ".mjs", ".cjs"))
+        else [expanded, "quota", "status"]
+    )
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -1847,12 +1897,12 @@ def _resolve_duration(task: Dict[str, Any], profile: Optional[Dict[str, Any]]) -
 
 
 def load_tasks_json(path: str) -> List[Dict[str, Any]]:
-    raw = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
-    if isinstance(raw, list):
-        return [dict(x) for x in raw if isinstance(x, dict)]
-    if isinstance(raw, dict) and isinstance(raw.get("tasks"), list):
-        return [dict(x) for x in raw["tasks"] if isinstance(x, dict)]
-    raise ValueError("tasks JSON must be a list or an object with a 'tasks' list")
+    tasks, _, _ = _ga.load_tasks_document(path)
+    return tasks
+
+
+def load_tasks_with_contract(path: str) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]], List[str]]:
+    return _ga.load_tasks_document(path)
 
 
 def _load_jsonl_dicts(path: str) -> List[Dict[str, Any]]:
@@ -1885,10 +1935,15 @@ def run_quickstart(
     goal_min: float = DEFAULT_GOAL_MIN,
     max_wave0: int = DEFAULT_WAVE0_MAX,
     tasks_path_hint: str = "tasks.json",
+    goal_contract: Optional[Dict[str, Any]] = None,
+    harvest_mode: str = "off",
+    repo_root: str = ".",
 ) -> Dict[str, Any]:
     """<0.5s vanguard picker: launch safe high-EV Wave-0 now while deep analysis runs in parallel."""
     eff_mode = "speed" if str(mode).lower().strip() == "speed" else "quota"
     cap = capacity if capacity is not None else probe_machine_capacity(wave0_max=max_wave0)
+    goal_eval = _ga.evaluate_goodhart_rules(tasks_raw, goal_contract)
+    harvest_info = _ga.harvest_goal_signals(repo_root, mode=harvest_mode) if harvest_mode == "fast" else None
     w0_budget = cap["wave0_vanguard_budget"]
     rem_cpu = float(w0_budget["cpu_budget_cores"])
     rem_ram = float(w0_budget["ram_budget_gb"])
@@ -1931,6 +1986,10 @@ def run_quickstart(
             continue
         if t.get("gates_mounted") is False:
             deferred.append({"id": tid, "reason": "gates_not_mounted"})
+            continue
+        w0_ok, w0_reason = _ga.wave0_safe_filter(t, goal_eval)
+        if not w0_ok:
+            deferred.append({"id": tid, "reason": str(w0_reason or "goal_contract_hold")})
             continue
         if status in INACTIVE_STATUSES:
             deferred.append({"id": tid, "reason": f"inactive_status:{status}"})
@@ -2020,14 +2079,16 @@ def run_quickstart(
     script_ref = _portable_script_hint()
     mode_flag = f"--mode {eff_mode}" + (" --endless-quota" if eff_mode == "speed" else "")
     parallel_cmds = [
-        f"PYTHONDONTWRITEBYTECODE=1 python3 -B {script_ref} profile --sources codex,claude,antigravity --out-json profile.json",
+        f"PYTHONDONTWRITEBYTECODE=1 python3 -B {script_ref} profile "
+        "--sources codex,claude,antigravity --out-json profile.json",
         f"PYTHONDONTWRITEBYTECODE=1 python3 -B {script_ref} census --out-json census.json",
-        f"PYTHONDONTWRITEBYTECODE=1 python3 -B {script_ref} plan --tasks {tasks_path_hint} {mode_flag} --census census.json --profile profile.json --auto-capacity"
+        f"PYTHONDONTWRITEBYTECODE=1 python3 -B {script_ref} plan --tasks {tasks_path_hint} "
+        f"{mode_flag} --census census.json --profile profile.json --auto-capacity"
         + (f" --running-tasks {running_csv}" if running_csv else "")
         + " --out-json plan.json --out-md plan.md",
     ]
 
-    return {
+    out_qs: Dict[str, Any] = {
         "schema_version": "swarm-it.quickstart.v1",
         "generated_at": cap["generated_at"],
         "mode": eff_mode,
@@ -2038,6 +2099,16 @@ def run_quickstart(
         "deferred_to_full_plan": deferred,
         "parallel_analysis_commands": parallel_cmds,
     }
+    if goal_eval["active"] or harvest_info is not None:
+        out_qs["goal"] = {
+            "contract_hash": goal_eval["contract_hash"],
+            "effective_status": goal_eval["effective_status"],
+            "findings": goal_eval["findings"],
+            "holds": goal_eval["holds"],
+            "draft_lines": _ga.render_goal_draft_lines(goal_contract, goal_eval),
+            "harvest": harvest_info,
+        }
+    return out_qs
 
 
 def render_quickstart_md(qs: Dict[str, Any]) -> str:
@@ -2046,7 +2117,8 @@ def render_quickstart_md(qs: Dict[str, Any]) -> str:
     lines = [
         "# Swarm-It Stage-0 Fast Ignition",
         "",
-        f"- Mode: **`{qs.get('mode', 'speed').upper()}`** | Host pressure: **`{qs['pressure_level'].upper()}`** ({h['cpu_cores']}c, eff load `{h['effective_load']}`, "
+        f"- Mode: **`{qs.get('mode', 'speed').upper()}`** | Host pressure: **`{qs['pressure_level'].upper()}`** "
+        f"({h['cpu_cores']}c, eff load `{h['effective_load']}`, "
         f"RAM free `{h['avail_ram_gb']}/{h['total_ram_gb']} GB`, Disk free `{h['disk_free_gb']} GB`)",
         f"- **Track A — Launch NOW (`Wave-0` Vanguard)**: **{len(qs['wave0_launch_now'])}** tasks | "
         f"Deferred to full plan: **{len(qs['deferred_to_full_plan'])}**",
@@ -2062,7 +2134,9 @@ def render_quickstart_md(qs: Dict[str, Any]) -> str:
             f"{p['p50_min']}/{p['p90_min']} | {p['est_cpu_cores']}c / {p['est_ram_gb']}GB | {p['fast_score']} |"
         )
     if not qs["wave0_launch_now"]:
-        lines.append("| *(none — host critical or all tasks gated/dependent; run Track B first)* | - | - | - | - | - | - |")
+        lines.append(
+            "| *(none — host critical or all tasks gated/dependent; run Track B first)* | - | - | - | - | - | - |"
+        )
     lines.extend(
         [
             "",
@@ -2130,8 +2204,15 @@ def run_plan(
     reserve_buffer_ratio: float = DEFAULT_BUFFER_RATIO,
     goal_min: float = DEFAULT_GOAL_MIN,
     max_burst_tasks: Optional[int] = None,
+    goal_contract: Optional[Dict[str, Any]] = None,
+    profile_name: Optional[str] = None,
+    extra_resources: Sequence[Any] = (),
 ) -> Dict[str, Any]:
     eff_mode = "speed" if str(mode).lower().strip() == "speed" else "quota"
+    # Validate explicit --profile vs --mode compatibility upfront (raises ValueError on conflict)
+    if profile_name and profile_name != "auto":
+        _rk.resolve_profile(profile_name, mode, [], tasks_raw)
+    goal_eval = _ga.evaluate_goodhart_rules(tasks_raw, goal_contract)
     warnings: List[str] = []
     running_set: Set[str] = {str(x).strip() for x in running_task_ids if str(x).strip()}
     tasks: List[Dict[str, Any]] = []
@@ -2224,6 +2305,8 @@ def run_plan(
                 hold_reasons[tid] = "non_positive_ev"
             elif ga < goal_min:
                 hold_reasons[tid] = "low_goal_alignment"
+        if tid not in hold_reasons and tid in goal_eval["holds"]:
+            hold_reasons[tid] = goal_eval["holds"][tid]
 
     def min_queue_wait_for_task(t: Dict[str, Any]) -> float:
         task_q = max(0.0, float(t.get("queue_wait_p90_min", 0.0) or 0.0))
@@ -2436,7 +2519,9 @@ def run_plan(
         for p in eligible_pools
     }
 
-    def pick_pool(t: Dict[str, Any], di: Dict[str, Any], is_first_burst: bool) -> Tuple[Optional[str], float, Optional[str]]:
+    def pick_pool(
+        t: Dict[str, Any], di: Dict[str, Any], is_first_burst: bool
+    ) -> Tuple[Optional[str], float, Optional[str]]:
         if not eligible_pools:
             return (None, 0.0, "no_eligible_pool")
         allowed = TIER_ALLOWED_POOL_TIERS.get(t["tier"], ("standard", "flagship"))
@@ -2473,7 +2558,10 @@ def run_plan(
             if not endless_quota and st["budget_pct"] < est_pct:
                 continue
             price_mult = float(p.get("peak_hour_multiplier", p.get("price_factor", 1.0)) or 1.0)
-            peak_penalty = 0 if (eff_mode == "speed" or endless_quota) else (1 if (price_mult > 1.0 and urgency < 1.5) else 0)
+            if eff_mode == "speed" or endless_quota:
+                peak_penalty = 0
+            else:
+                peak_penalty = 1 if (price_mult > 1.0 and urgency < 1.5) else 0
             remote_pref = 0 if (not prefer_remote or (p.get("supports_remote") and not p.get("supports_local"))) else 1
             tier_pref = allowed.index(ptier)
             slot_pref = 0 if (not is_first_burst or st["slots_used"] < st["slots_limit"]) else 1
@@ -2488,7 +2576,11 @@ def run_plan(
                 )
             else:
                 candidates.append(
-                    ((remote_pref, peak_penalty, tier_pref, slot_pref, price_mult, exp_key, -st["budget_pct"]), pid, est_pct)
+                    (
+                        (remote_pref, peak_penalty, tier_pref, slot_pref, price_mult, exp_key, -st["budget_pct"]),
+                        pid,
+                        est_pct,
+                    )
                 )
 
         if not candidates:
@@ -2580,6 +2672,7 @@ def run_plan(
                 "window_fit": fi["window_fit"],
                 "split_plan": {k: v for k, v in fi.items() if k in ("suggested_chunks", "max_chunk_min")} or None,
                 "depends_on": t["depends_on"],
+                "write_scope": t["write_scope"],
                 "conflict_notes": conflict_notes.get(tid, []),
             }
         )
@@ -2616,9 +2709,73 @@ def run_plan(
     buckets = collections.Counter(p["bucket"] for p in planned_tasks)
     buckets["HOLD"] = len(held_tasks)
 
-    return {
+    # Synthesize unified multi-dimensional resources and evaluate profile/directives/bands
+    uni_resources: List[_rk.Res] = []
+    for p in eligible_pools:
+        rst_m = p.get("minutes_to_reset")
+        uni_resources.append(
+            _rk.Res(
+                id=f"agent_quota:{p['id']}",
+                kind="renewable_rate",
+                unit="%",
+                have=float(p.get("remaining_pct", 100.0) or 100.0),
+                cap=100.0,
+                hard_floor=float(p.get("reserve_pct", DEFAULT_RESERVE_PCT) or DEFAULT_RESERVE_PCT),
+                forecast=0.0,
+                reset_in=float(rst_m) * 60.0 if isinstance(rst_m, (int, float)) else float("inf"),
+                window=21600.0,
+                unlimited=bool(endless_quota and p.get("source") == "virtual_endless"),
+            )
+        )
+    if enforce_window:
+        uni_resources.append(
+            _rk.Res(
+                id="wall_clock",
+                kind="deadline_window",
+                unit="sec",
+                have=horizon_min * 60.0,
+                cap=max(horizon_min * 60.0, 3600.0),
+                hard_floor=0.0,
+                forecast=round(max(cp_cache.values(), default=0.0) * 60.0, 1),
+            )
+        )
+    if capacity and isinstance(capacity.get("headroom"), dict):
+        hr = capacity["headroom"]
+        uni_resources.append(
+            _rk.Res(
+                id="compute:cpu",
+                kind="capacity_gauge",
+                unit="cores",
+                have=float(hr.get("usable_cpu_cores", 0.0)),
+                cap=max(1.0, float(capacity["host"].get("cpu_cores", 1))),
+                hard_floor=0.0,
+                forecast=0.0,
+            )
+        )
+    uni_resources.extend(extra_resources)
+    uni_res = _rk.evaluate_unified_plan(
+        tasks,
+        uni_resources,
+        explicit_profile=profile_name,
+        mode=None if (profile_name and profile_name != "auto") else eff_mode,
+    )
+    uni_by_id = {d["id"]: d for d in uni_res["decisions"]}
+    for pt in planned_tasks:
+        ud = uni_by_id.get(pt["id"])
+        if ud:
+            pt["priority_band"] = ud["band"]
+            pt["goal_class"] = ud["goal_class"]
+            pt["unified_utility"] = ud["utility"]
+
+    hotspots = _ops.detect_shared_hotspots(tasks)
+    plan_out: Dict[str, Any] = {
         "schema_version": "swarm-it.plan.v1",
         "mode": eff_mode,
+        "profile": uni_res["profile"],
+        "profile_source": uni_res["profile_source"],
+        "lane_mode": uni_res["lane_mode"],
+        "directives": uni_res["directives"],
+        "plain_human_mode": uni_res["plain_human_mode"],
         "endless_quota": endless_quota,
         "horizon_min": round(horizon_min, 1) if enforce_window else None,
         "horizon_source": horizon_source,
@@ -2643,11 +2800,24 @@ def run_plan(
             "fast_lane_tasks": sum(1 for p in planned_tasks if p["lane"] == "fast"),
             "tail_lane_tasks": sum(1 for p in planned_tasks if p["lane"] == "tail"),
         },
-        "warnings": sorted(set(warnings)),
+        "warnings": sorted(set(warnings + uni_res["alerts"])),
+        "shared_hotspot_warnings": hotspots,
         "execution_plan": planned_tasks,
         "hold_list": held_tasks,
         "pool_allocation": pool_summary,
     }
+    plan_out["merge_order"] = _ops.compute_merge_order(plan_out)
+    if goal_eval["active"]:
+        plan_out["goal"] = {
+            "contract_hash": goal_eval["contract_hash"],
+            "effective_status": goal_eval["effective_status"],
+            "revision": goal_eval["revision"],
+            "findings": goal_eval["findings"],
+            "holds": goal_eval["holds"],
+            "g2_holds": goal_eval["g2_holds"],
+            "draft_lines": _ga.render_goal_draft_lines(goal_contract, goal_eval),
+        }
+    return plan_out
 
 
 def render_plan_md(plan: Dict[str, Any]) -> str:
@@ -2708,7 +2878,8 @@ def render_plan_md(plan: Dict[str, Any]) -> str:
         )
         for h in plan["hold_list"]:
             lines.append(
-                f"| `{h['id']}` | `{h['tier']}` | `{h['reason']}` | {h['p50_min']}/{h['p90_min']} | `{h['window_fit']}` |"
+                f"| `{h['id']}` | `{h['tier']}` | `{h['reason']}` | "
+                f"{h['p50_min']}/{h['p90_min']} | `{h['window_fit']}` |"
             )
     if plan["warnings"]:
         lines.extend(["", f"- Warnings: {', '.join(plan['warnings'])}"])
@@ -2935,7 +3106,10 @@ def suggest_fillers(
         raw_candidates.append(
             {
                 "id": "filler-todo-triage",
-                "title": f"Read-only TODO/FIXME triage across {len(scan['todo_files'])} files ({total_markers} markers)",
+                "title": (
+                    f"Read-only TODO/FIXME triage across {len(scan['todo_files'])} files "
+                    f"({total_markers} markers)"
+                ),
                 "tier": "T4",
                 "category": "micro_qa",
                 "workload_class": "llm_io",
@@ -3052,7 +3226,13 @@ def suggest_fillers(
             continue
         selected.append(c)
 
-    selected.sort(key=lambda x: (0 if x["merge_risk"] == "none" else 1, -round((x["ev"] * x["goal_alignment"]) / max(0.5, x["p90_min"]), 4), x["id"]))
+    selected.sort(
+        key=lambda x: (
+            0 if x["merge_risk"] == "none" else 1,
+            -round((x["ev"] * x["goal_alignment"]) / max(0.5, x["p90_min"]), 4),
+            x["id"],
+        )
+    )
     selected = selected[: max(1, max_fillers)]
 
     if not selected:
@@ -3100,7 +3280,8 @@ def render_fillers_md(data: Dict[str, Any]) -> str:
     lines = [
         "# Swarm-It Leftover-Window Fillers (`P2-FILLER`)",
         "",
-        f"- Repo: `{rs['repo_label']}` | Window: **{data['window_min']}m** (fit limit **{data['fit_limit_min']}m**) | Tier: **`{data['tier']}`**",
+        f"- Repo: `{rs['repo_label']}` | Window: **{data['window_min']}m** "
+        f"(fit limit **{data['fit_limit_min']}m**) | Tier: **`{data['tier']}`**",
         f"- Scan: `{rs['source_count']}` source files, `{rs['untested_count']}` untested, "
         f"`{rs['large_file_count']}` large, `{rs['total_todo_markers']}` TODO / `{rs['total_fixme_markers']}` FIXME "
         f"(skipped `{rs['skipped_sensitive']}` sensitive files)",
@@ -3116,7 +3297,8 @@ def render_fillers_md(data: Dict[str, Any]) -> str:
         )
         for t in data["tasks"]:
             lines.append(
-                f"| `{t['id']}` | `{t['tier']}` | {t['p50_min']}/{t['p90_min']} | `{t['merge_risk']}` | {t['ev']} | {t['title']} |"
+                f"| `{t['id']}` | `{t['tier']}` | {t['p50_min']}/{t['p90_min']} | "
+                f"`{t['merge_risk']}` | {t['ev']} | {t['title']} |"
             )
     else:
         lines.append("> Leave expiring quota unspent rather than creating unnecessary code churn.")
@@ -3136,8 +3318,17 @@ def run_pace(
     stall_burn_floor_pct: float = 0.1,
     under_ratio: float = 0.75,
     over_ratio: float = 1.25,
+    allow_cache_cliff: bool = False,
+    delivery_ratio: Optional[float] = None,
+    expected_interval_min: Optional[float] = None,
+    wall_elapsed_sec: Optional[float] = None,
+    mono_elapsed_sec: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Compare two census snapshots to detect burn-rate drift, stalls, and cache keepalive."""
+    eff_keepalive, clamp_warning = _ops.clamp_cache_interval(
+        cache_keepalive_min, allow_cache_cliff=allow_cache_cliff
+    )
+    cache_keepalive_min = eff_keepalive
     if elapsed_min is not None and elapsed_min > 0:
         eff_elapsed = float(elapsed_min)
         elapsed_source = "explicit_flag"
@@ -3169,7 +3360,11 @@ def run_pace(
         b_rem_f = float(b_rem)
         c_rem_f = float(c_rem)
         c_reserve = float(cp.get("reserve_pct", DEFAULT_RESERVE_PCT) or DEFAULT_RESERVE_PCT)
-        c_usable = float(cp["usable_pct"]) if isinstance(cp.get("usable_pct"), (int, float)) else max(0.0, c_rem_f - c_reserve)
+        c_usable = (
+            float(cp["usable_pct"])
+            if isinstance(cp.get("usable_pct"), (int, float))
+            else max(0.0, c_rem_f - c_reserve)
+        )
         c_rst = cp.get("minutes_to_reset")
         if isinstance(c_rst, (int, float)):
             min_reset_min = float(c_rst) if min_reset_min is None else min(min_reset_min, float(c_rst))
@@ -3177,7 +3372,11 @@ def run_pace(
         # Target burn rate based on starting usable quota and starting time to reset
         target_rate = bp.get("target_burn_pct_per_hr")
         if not isinstance(target_rate, (int, float)):
-            b_usable = float(bp["usable_pct"]) if isinstance(bp.get("usable_pct"), (int, float)) else max(0.0, b_rem_f - c_reserve)
+            b_usable = (
+                float(bp["usable_pct"])
+                if isinstance(bp.get("usable_pct"), (int, float))
+                else max(0.0, b_rem_f - c_reserve)
+            )
             b_rst = bp.get("minutes_to_reset")
             if isinstance(b_rst, (int, float)) and float(b_rst) > 0:
                 target_rate = round(b_usable / (float(b_rst) / 60.0), 2)
@@ -3191,14 +3390,19 @@ def run_pace(
                     {
                         "id": pid,
                         "action": "UNAVAILABLE",
-                        "advice": "Pool is currently ineligible/gated (offline, blocked, stale, unauthorized, or at reserve); skipped from burn pacing.",
+                        "advice": (
+                            "Pool is currently ineligible/gated (offline, blocked, stale, unauthorized, "
+                            "or at reserve); skipped from burn pacing."
+                        ),
                         "before_remaining_pct": round(b_rem_f, 2),
                         "after_remaining_pct": round(c_rem_f, 2),
                         "usable_pct": round(c_usable, 2),
                         "minutes_to_reset": round(float(c_rst), 1) if isinstance(c_rst, (int, float)) else None,
                         "actual_burned_pct": round(max(0.0, b_rem_f - c_rem_f), 2),
                         "actual_burn_pct_per_hr": 0.0,
-                        "target_burn_pct_per_hr": round(float(target_rate), 2) if isinstance(target_rate, (int, float)) else None,
+                        "target_burn_pct_per_hr": (
+                            round(float(target_rate), 2) if isinstance(target_rate, (int, float)) else None
+                        ),
                         "burn_ratio": None,
                         "projected_usable_left_at_reset_pct": None,
                         "minutes_until_reserve_hit": None,
@@ -3237,7 +3441,10 @@ def run_pace(
                 and (target_rate is not None and float(target_rate) >= 5.0)
             ):
                 action = "POOL_STALLED_REBALANCE"
-                advice = "Virtually zero burn while quota is expiring; check for hung workers, 429s, or auth expiry and rebalance."
+                advice = (
+                    "Virtually zero burn while quota is expiring; "
+                    "check for hung workers, 429s, or auth expiry and rebalance."
+                )
             elif (
                 (burn_ratio is not None and burn_ratio > over_ratio)
                 or (
@@ -3247,7 +3454,10 @@ def run_pace(
                 )
             ):
                 action = "OVER_BURNING_THROTTLE"
-                advice = "Burning faster than sustainable pace; apply 0.8x concurrency backoff or defer non-urgent P2 work."
+                advice = (
+                    "Burning faster than sustainable pace; "
+                    "apply 0.8x concurrency backoff or defer non-urgent P2 work."
+                )
             elif (
                 c_usable >= 10.0
                 and isinstance(c_rst, (int, float))
@@ -3255,7 +3465,10 @@ def run_pace(
                 and burn_ratio < under_ratio
             ):
                 action = "UNDER_BURNING_RAMP_UP"
-                advice = "Under target burn rate; launch next ready wave or run `suggest-fillers` for spare-window work."
+                advice = (
+                    "Under target burn rate; launch next ready wave "
+                    "or run `suggest-fillers` for spare-window work."
+                )
             else:
                 action = "ON_TRACK"
                 advice = "Burn rate aligns with reset horizon; maintain current concurrency."
@@ -3272,13 +3485,27 @@ def run_pace(
                 "minutes_to_reset": round(float(c_rst), 1) if isinstance(c_rst, (int, float)) else None,
                 "actual_burned_pct": actual_burned,
                 "actual_burn_pct_per_hr": actual_rate,
-                "target_burn_pct_per_hr": round(float(target_rate), 2) if isinstance(target_rate, (int, float)) else None,
+                "target_burn_pct_per_hr": (
+                    round(float(target_rate), 2) if isinstance(target_rate, (int, float)) else None
+                ),
                 "burn_ratio": burn_ratio,
                 "projected_usable_left_at_reset_pct": proj_at_reset,
                 "minutes_until_reserve_hit": min_to_reserve,
             }
         )
 
+    burn_deltas = [
+        (p["burn_ratio"] - 1.0) for p in pool_reports if isinstance(p.get("burn_ratio"), (int, float))
+    ]
+    max_burn_delta = max(burn_deltas) if burn_deltas else None
+    extra = _ops.evaluate_pace_extra_signals(
+        burn_delta=max_burn_delta,
+        delivery_ratio=delivery_ratio,
+        wall_elapsed_sec=wall_elapsed_sec,
+        mono_elapsed_sec=mono_elapsed_sec,
+        expected_interval_min=expected_interval_min,
+        actual_elapsed_min=eff_elapsed,
+    )
     priority_order = (
         "POOL_STALLED_REBALANCE",
         "OVER_BURNING_THROTTLE",
@@ -3288,14 +3515,23 @@ def run_pace(
         "ON_TRACK",
     )
     overall_action = next((a for a in priority_order if a in directives_seen), "ON_TRACK")
+    if extra["thrashing_burn"]:
+        overall_action = "THRASHING_BURN"
+    elif extra["clock_gap"] and overall_action == "UNDER_BURNING_RAMP_UP":
+        overall_action = "CLOCK_GAP"
+    elif extra["delivery_lag"] and overall_action in ("UNDER_BURNING_RAMP_UP", "ON_TRACK"):
+        overall_action = "DELIVERY_LAG"
     cache_keepalive_due = eff_elapsed >= cache_keepalive_min
     wake_monitor = overall_action != "ON_TRACK" or cache_keepalive_due
-    if (min_reset_min is not None and min_reset_min <= 180.0) or overall_action not in ("ON_TRACK", "EXHAUSTED_OR_RESERVE"):
+    if (
+        (min_reset_min is not None and min_reset_min <= 180.0)
+        or overall_action not in ("ON_TRACK", "EXHAUSTED_OR_RESERVE")
+    ):
         next_check_min = int(DEFAULT_PACE_FAST_CHECK_MIN)
     else:
         next_check_min = int(cache_keepalive_min)
 
-    return {
+    pace_out: Dict[str, Any] = {
         "schema_version": "swarm-it.pace.v1",
         "generated_at": curr_census.get("generated_at") or fmt_iso(dt.datetime.now(dt.timezone.utc).timestamp()),
         "elapsed_min": round(eff_elapsed, 1),
@@ -3304,6 +3540,8 @@ def run_pace(
         "wake_monitor_session": wake_monitor,
         "cache_keepalive_due": cache_keepalive_due,
         "cache_keepalive_limit_min": cache_keepalive_min,
+        "backoff_factor": DEFAULT_BACKOFF_FACTOR,
+        "signals": extra,
         "recommended_next_check_min": next_check_min,
         "cache_note": (
             f"Check every {int(DEFAULT_PACE_FAST_CHECK_MIN)}m or {int(cache_keepalive_min)}m "
@@ -3311,6 +3549,9 @@ def run_pace(
         ),
         "pools": pool_reports,
     }
+    if clamp_warning:
+        pace_out["warnings"] = [clamp_warning]
+    return pace_out
 
 
 def render_pace_md(pace: Dict[str, Any]) -> str:
@@ -3449,15 +3690,17 @@ def _append_sanitized_ledger(ledger_path: str, entries: Sequence[Dict[str, Any]]
     p.parent.mkdir(parents=True, exist_ok=True)
     appended = 0
     skipped = 0
-    with open(p, "a", encoding="utf-8") as f:
-        for ent in entries:
-            rh = ent["record_hash"]
-            if rh in existing_hashes:
-                skipped += 1
-                continue
-            f.write(json.dumps(ent, ensure_ascii=False, sort_keys=True) + "\n")
-            existing_hashes.add(rh)
-            appended += 1
+    new_lines: List[str] = []
+    for ent in entries:
+        rh = ent["record_hash"]
+        if rh in existing_hashes:
+            skipped += 1
+            continue
+        new_lines.append(json.dumps(ent, ensure_ascii=False, sort_keys=True))
+        existing_hashes.add(rh)
+        appended += 1
+    if new_lines:
+        _io.append_jsonl_locked(str(p), new_lines)
     return {"path": os.path.basename(str(p)), "appended": appended, "skipped_duplicates": skipped}
 
 
@@ -3470,6 +3713,7 @@ def run_report(
     expiring_horizon_min: float = DEFAULT_EXPIRING_HORIZON_MIN,
     append_ledger_path: Optional[str] = None,
     now_ts: Optional[float] = None,
+    artifacts_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
     now = now_ts if now_ts is not None else dt.datetime.now(dt.timezone.utc).timestamp()
     plan_map: Dict[str, Dict[str, Any]] = {}
@@ -3491,6 +3735,10 @@ def run_report(
         tid = str(row.get("id") or "")
         pm = plan_map.get(tid, {})
         bucket = _classify_outcome_status(row.get("status", "completed"))
+        if bucket == "completed" and row.get("output_contract"):
+            ok, bad_bucket, _ = _io.verify_output_contract(row, base_dir=artifacts_dir)
+            if not ok:
+                bucket = bad_bucket
         counts[bucket] += 1
 
         ev = float(row["ev"]) if isinstance(row.get("ev"), (int, float)) else float(pm.get("ev", 0.0) or 0.0)
@@ -3503,12 +3751,14 @@ def run_report(
         if bucket == "completed":
             completed_ev += ev
             completed_tok_k += tok_k
-        elif bucket in ("failed", "timeout", "aborted"):
+        elif bucket in ("failed", "timeout", "aborted", "invalid_output"):
             wasted_ev += ev
             wasted_tok_k += tok_k
 
         actual_min = _extract_record_duration_min(row)
-        category = str(row.get("category") or row.get("task_type") or pm.get("category") or "unknown").strip() or "unknown"
+        category = (
+            str(row.get("category") or row.get("task_type") or pm.get("category") or "unknown").strip() or "unknown"
+        )
         model_fam = normalize_model_family(row.get("model"))
         ended_iso = fmt_iso(parse_ts(row.get("ended_at") or row.get("created_at"))) or fmt_iso(now)
 
@@ -3516,7 +3766,12 @@ def run_report(
         pred_p90 = row.get("pred_p90_min", row.get("p90_min", pm.get("p90_min")))
 
         if bucket == "completed" and actual_min is not None and actual_min > 0:
-            if isinstance(pred_p50, (int, float)) and isinstance(pred_p90, (int, float)) and pred_p50 > 0 and pred_p90 > 0:
+            if (
+                isinstance(pred_p50, (int, float))
+                and isinstance(pred_p90, (int, float))
+                and pred_p50 > 0
+                and pred_p90 > 0
+            ):
                 calib_pairs.append(
                     {
                         "category": category,
@@ -3542,7 +3797,7 @@ def run_report(
 
     total = len(outcomes)
     completed = counts["completed"]
-    waste_count = counts["failed"] + counts["timeout"] + counts["aborted"]
+    waste_count = counts["failed"] + counts["timeout"] + counts["aborted"] + counts["invalid_output"]
     completion_rate = round((completed / total) * 100.0, 1) if total > 0 else 0.0
     waste_rate = round((waste_count / total) * 100.0, 1) if total > 0 else 0.0
     total_ev = completed_ev + wasted_ev
@@ -3603,6 +3858,7 @@ def run_report(
             "failed": counts["failed"],
             "timeout": counts["timeout"],
             "aborted": counts["aborted"],
+            "invalid_output": counts["invalid_output"],
             "other": counts["other"],
             "completion_rate_pct": completion_rate,
             "waste_rate_pct": waste_rate,
@@ -3618,7 +3874,10 @@ def run_report(
             "by_category": {k: summarize_calib(v) for k, v in sorted(by_cat_pairs.items())},
         },
         "ledger_update": ledger_info,
-        "privacy_note": "Ledger appends sanitized numeric duration/model-family records only; no task IDs, titles, or prompts.",
+        "privacy_note": (
+            "Ledger appends sanitized numeric duration/model-family records only; "
+            "no task IDs, titles, or prompts."
+        ),
     }
 
 
@@ -3631,13 +3890,17 @@ def render_report_md(rep: Dict[str, Any]) -> str:
         "",
         f"- Generated: `{rep['generated_at']}`",
         f"- Completion rate: **{os_['completion_rate_pct']}%** (`{os_['completed']}/{os_['total']}`) | "
-        f"Waste rate: **{os_['waste_rate_pct']}%** (failed `{os_['failed']}`, timeout `{os_['timeout']}`, aborted `{os_['aborted']}`)",
-        f"- EV realization: **{os_['ev_realization_pct']}%** (`{os_['completed_ev']}` delivered / `{os_['wasted_ev']}` wasted) | "
-        f"Token waste rate: **{os_['token_waste_rate_pct']}%** (`{os_['wasted_tokens_k']}k` wasted / `{os_['completed_tokens_k']}k` completed)",
+        f"Waste rate: **{os_['waste_rate_pct']}%** (failed `{os_['failed']}`, "
+        f"timeout `{os_['timeout']}`, aborted `{os_['aborted']}`)",
+        f"- EV realization: **{os_['ev_realization_pct']}%** "
+        f"(`{os_['completed_ev']}` delivered / `{os_['wasted_ev']}` wasted) | "
+        f"Token waste rate: **{os_['token_waste_rate_pct']}%** "
+        f"(`{os_['wasted_tokens_k']}k` wasted / `{os_['completed_tokens_k']}k` completed)",
     ]
     if sv["available"]:
         lines.append(
-            f"- **Saved from expiry**: **{sv['expiring_pct_saved']}%** expiring quota (~`{sv['estimated_saved_tokens_k']}k` tokens) "
+            f"- **Saved from expiry**: **{sv['expiring_pct_saved']}%** expiring quota "
+            f"(~`{sv['estimated_saved_tokens_k']}k` tokens) "
             f"| Total quota burned: `{sv['total_pct_burned']}%`"
         )
         if sv["reset_detected_pools"]:
@@ -3650,7 +3913,8 @@ def render_report_md(rep: Dict[str, Any]) -> str:
             "",
             "## Duration Calibration (Actual vs Predicted P50/P90)",
             "",
-            f"- Samples: **{cal['sample_count']}** | P50 MAE: `{cal['p50_mae_min']}m` (bias `{cal['p50_bias_min']:+}m`, "
+            f"- Samples: **{cal['sample_count']}** | P50 MAE: `{cal['p50_mae_min']}m` "
+            f"(bias `{cal['p50_bias_min']:+}m`, "
             f"MAPE `{cal['p50_mape_pct']}%`) | P90 coverage: **{cal['p90_coverage_pct']}%** "
             f"(overruns: `{cal['p90_overrun_count']}`) | Verdict: **`{cal['verdict']}`**",
         ]
@@ -3690,7 +3954,8 @@ def render_report_md(rep: Dict[str, Any]) -> str:
         lines.extend(
             [
                 "",
-                f"- Calibration ledger updated: `{lu['path']}` (+{lu['appended']} added, {lu['skipped_duplicates']} duplicates skipped)",
+                f"- Calibration ledger updated: `{lu['path']}` "
+                f"(+{lu['appended']} added, {lu['skipped_duplicates']} duplicates skipped)",
             ]
         )
     return "\n".join(lines) + "\n"
@@ -3743,7 +4008,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_qs = sub.add_parser("quickstart", help="Stage-0 fast ignition: pick Wave-0 tasks + parallel analysis commands.")
     p_qs.add_argument("--tasks", required=True, help="Path to tasks JSON.")
     p_qs.add_argument("--capacity", default=None, help="Optional pre-probed capacity JSON.")
-    p_qs.add_argument("--mode", choices=("speed", "quota"), default="speed", help="Optimization mode: min-makespan speed or expiring quota harvest.")
+    p_qs.add_argument(
+        "--mode",
+        choices=("speed", "quota"),
+        default="speed",
+        help="Optimization mode: min-makespan speed or expiring quota harvest.",
+    )
+    p_qs.add_argument("--goal-contract", default=None, help="Optional goal_contract.v1 JSON path.")
+    p_qs.add_argument("--harvest", choices=("off", "fast"), default="off", help="Optional L1 anchor harvest.")
+    p_qs.add_argument("--repo", default=".", help="Repo root for --harvest fast.")
     p_qs.add_argument("--window-min", type=float, default=None)
     p_qs.add_argument("--reserve-buffer-ratio", type=float, default=DEFAULT_BUFFER_RATIO)
     p_qs.add_argument("--goal-min", type=float, default=DEFAULT_GOAL_MIN)
@@ -3753,7 +4026,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_qs.add_argument("--out-md", default=None)
 
     p_cen = sub.add_parser("census", help="Inventory multi-pool quotas, reset windows, and reserve fallback hints.")
-    p_cen.add_argument("--remote-cli", default=None, help=f"Optional external fleet/queue CLI (defaults to ${REMOTE_CLI_ENV}).")
+    p_cen.add_argument(
+        "--remote-cli",
+        default=None,
+        help=f"Optional external fleet/queue CLI (defaults to ${REMOTE_CLI_ENV}).",
+    )
     p_cen.add_argument("--skip-remote", action="store_true", help="Skip optional external queue CLI probe.")
     p_cen.add_argument("--skip-local", action="store_true")
     p_cen.add_argument("--pools-json", default=None)
@@ -3782,8 +4059,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--capacity", default=None, help="Path to capacity JSON.")
     p_plan.add_argument("--auto-capacity", action="store_true")
     p_plan.add_argument("--running-tasks", default="", help="Comma-separated Wave-0 task IDs in flight.")
-    p_plan.add_argument("--mode", choices=("speed", "quota"), default="quota", help="Optimization mode: 'speed' (min makespan) or 'quota' (expiring harvest).")
-    p_plan.add_argument("--endless-quota", action="store_true", help="Ignore quota exhaustion caps & peak penalties (still enforces host/conflict/quality gates).")
+    p_plan.add_argument(
+        "--mode",
+        choices=("speed", "quota"),
+        default="quota",
+        help="Optimization mode: 'speed' (min makespan) or 'quota' (expiring harvest).",
+    )
+    p_plan.add_argument(
+        "--resource-profile",
+        default=None,
+        help="Unified resource profile name or 'auto'.",
+    )
+    p_plan.add_argument(
+        "--resource",
+        action="append",
+        default=[],
+        help="Override/register resource ID=HAVE/CAP[,floor=N,reset=S,kind=K,unit=U].",
+    )
+    p_plan.add_argument("--goal-contract", default=None, help="Optional sidecar goal_contract.v1 JSON.")
+    p_plan.add_argument("--goal-strict", action="store_true", help="Exit 3 on critical/block goal findings.")
+    p_plan.add_argument("--dry-run", action="store_true", help="Render blast-radius contract card.")
+    p_plan.add_argument(
+        "--endless-quota",
+        action="store_true",
+        help="Ignore quota exhaustion caps & peak penalties (keeps host/conflict/quality gates).",
+    )
     p_plan.add_argument("--window-min", type=float, default=None)
     p_plan.add_argument("--reserve-buffer-ratio", type=float, default=DEFAULT_BUFFER_RATIO)
     p_plan.add_argument("--goal-min", type=float, default=DEFAULT_GOAL_MIN)
@@ -3792,7 +4092,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--out-json", default=None)
     p_plan.add_argument("--out-md", default=None)
 
-    p_fil = sub.add_parser("suggest-fillers", help="Generate zero-risk high-compounding P2-FILLER tasks for spare windows.")
+    p_fil = sub.add_parser(
+        "suggest-fillers",
+        help="Generate zero-risk high-compounding P2-FILLER tasks for spare windows.",
+    )
     p_fil.add_argument("--repo", default=".", help="Target repository directory (read-only scan).")
     p_fil.add_argument("--window-min", type=float, default=25.0)
     p_fil.add_argument("--tier", choices=("flagship", "standard", "lean"), default="flagship")
@@ -3804,11 +4107,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_fil.add_argument("--out-json", default=None)
     p_fil.add_argument("--out-md", default=None)
 
-    p_pace = sub.add_parser("pace", help="Compare two census snapshots to detect burn-rate drift & prompt-cache keepalive.")
+    p_pace = sub.add_parser(
+        "pace",
+        help="Compare two census snapshots to detect burn-rate drift & cache keepalive.",
+    )
     p_pace.add_argument("--prev-census", required=True, help="Previous checkpoint census JSON.")
     p_pace.add_argument("--curr-census", required=True, help="Current census JSON.")
     p_pace.add_argument("--elapsed-min", type=float, default=None, help="Override elapsed minutes between snapshots.")
     p_pace.add_argument("--cache-keepalive-min", type=float, default=DEFAULT_CACHE_KEEPALIVE_MIN)
+    p_pace.add_argument("--allow-cache-cliff", action="store_true", help="Allow >=55m intervals without 50m clamp.")
+    p_pace.add_argument("--delivery-ratio", type=float, default=None, help="Verified EV done / planned EV due.")
+    p_pace.add_argument("--expected-interval-min", type=float, default=None, help="Expected poll interval.")
     p_pace.add_argument("--format", dest="fmt", choices=("md", "json", "both"), default="md")
     p_pace.add_argument("--out-json", default=None)
     p_pace.add_argument("--out-md", default=None)
@@ -3820,12 +4129,95 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--plan", default=None, help="Optional plan JSON to backfill predictions by task id.")
     p_rep.add_argument("--expiring-horizon-min", type=float, default=DEFAULT_EXPIRING_HORIZON_MIN)
     p_rep.add_argument("--append-ledger", default=None, help="Append sanitized durations to JSONL ledger.")
+    p_rep.add_argument("--artifacts-dir", default=None, help="Base dir for output_contract verification.")
+    p_rep.add_argument("--card", action="store_true", help="Emit zero-leak shareable battle card.")
+    p_rep.add_argument("--scope-violations", type=int, default=0, help="Count shown on --card.")
     p_rep.add_argument("--now", dest="now_iso", default=None)
     p_rep.add_argument("--format", dest="fmt", choices=("md", "json", "both"), default="md")
     p_rep.add_argument("--out-json", default=None)
     p_rep.add_argument("--out-md", default=None)
 
+    p_doc = sub.add_parser("doctor", help="Fast environment, CLI, permission, sleep, and 2D headroom check.")
+    p_doc.add_argument("--format", dest="fmt", choices=("md", "json", "both"), default="md")
+    p_doc.add_argument("--out-json", default=None)
+    p_doc.add_argument("--out-md", default=None)
+
+    p_vs = sub.add_parser("verify-scope", help="0-token git diff audit against allowed write_scope.")
+    p_vs.add_argument("--repo", default=".", help="Git repo directory.")
+    p_vs.add_argument("--write-scope", action="append", default=[], help="Allowed path/prefix (repeatable).")
+    p_vs.add_argument("--base-ref", default="HEAD", help="Git ref to diff against.")
+    p_vs.add_argument("--max-diff-lines", type=int, default=None, help="Optional changed-line budget.")
+    p_vs.add_argument("--forbidden", action="append", default=[], help="Extra forbidden prefix.")
+    p_vs.add_argument("--strict", action="store_true", help="Exit 3 when verdict is not PASS.")
+    p_vs.add_argument("--format", dest="fmt", choices=("md", "json", "both"), default="md")
+    p_vs.add_argument("--out-json", default=None)
+    p_vs.add_argument("--out-md", default=None)
+
+    p_exp = sub.add_parser("explain", help="Explain unified resource decisions for a task (zero-leak).")
+    p_exp.add_argument("--tasks", required=True, help="Path to tasks JSON.")
+    p_exp.add_argument("--task-id", required=True, help="Task ID to explain.")
+    p_exp.add_argument("--profile", default=None, help="Profile name or 'auto'.")
+    p_exp.add_argument("--mode", choices=("speed", "quota"), default=None)
+    p_exp.add_argument("--resource", action="append", default=[], help="Resource spec ID=HAVE/CAP[,...].")
+    p_exp.add_argument("--format", dest="fmt", choices=("md", "json", "both"), default="json")
+    p_exp.add_argument("--out-json", default=None)
+    p_exp.add_argument("--out-md", default=None)
+
+    p_gov = sub.add_parser("governor", help="CAS-fenced Swarm Governor control plane.")
+    p_gov.add_argument("action", choices=("decide", "init", "apply", "status", "handoff"))
+    p_gov.add_argument("--run-dir", default=None, help="Governor run directory.")
+    p_gov.add_argument("--fence", default=None, help="Private fence from init/handoff --accept.")
+    p_gov.add_argument("--lang", default="auto", help="Preferred language tag metadata.")
+    p_gov.add_argument("--wait", type=int, default=0, help="Seconds to wait (0..3000) in status.")
+    p_gov.add_argument("--accept", type=int, default=None, help="Accept handoff CAS epoch.")
+    p_gov.add_argument("--takeover", default=None, help="Takeover reason when prior governor is dead.")
+    p_gov.add_argument("--repo-cwd", default=None, help="Repo dir for baseline drift check.")
+
     return parser
+
+
+def _dispatch_governor_cli(args: argparse.Namespace) -> int:
+    try:
+        if args.action == "decide":
+            payload = _io.loads_json_strict(sys.stdin.read() or "{}")
+            print(json.dumps(_gov.gov_decide(payload), ensure_ascii=False, indent=2))
+            return 0
+        if not args.run_dir:
+            print("error: --run-dir required", file=sys.stderr)
+            return _gov.EXIT_BAD_INPUT
+        if args.action == "init":
+            payload = _io.loads_json_strict(sys.stdin.read() or "{}")
+            res = _gov.gov_init(args.run_dir, payload, lang=args.lang, repo_cwd=args.repo_cwd)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+        if args.action == "apply":
+            raw = _io.loads_json_strict(sys.stdin.read())
+            events = raw if isinstance(raw, list) else [raw]
+            res = _gov.gov_apply(args.run_dir, args.fence or "", events, repo_cwd=args.repo_cwd)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+        if args.action == "status":
+            rc, res = _gov.gov_status(
+                args.run_dir, fence=args.fence, wait_sec=args.wait, repo_cwd=args.repo_cwd
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return rc
+        if args.action == "handoff":
+            res = _gov.gov_handoff(
+                args.run_dir,
+                fence=args.fence,
+                accept_epoch=args.accept,
+                takeover_reason=args.takeover,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+    except _gov.GovError as exc:
+        print(json.dumps({"error": exc.msg, "code": exc.code}), file=sys.stderr)
+        return exc.code
+    except ValueError as exc:
+        print(json.dumps({"error": str(exc), "code": _gov.EXIT_BAD_INPUT}), file=sys.stderr)
+        return _gov.EXIT_BAD_INPUT
+    return _gov.EXIT_BAD_INPUT
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -3843,7 +4235,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if args.cmd == "quickstart":
-        tasks = load_tasks_json(args.tasks)
+        tasks, gc_inline, _ = load_tasks_with_contract(args.tasks)
+        gc_use = (
+            _io.read_json_strict(args.goal_contract) if args.goal_contract else gc_inline
+        )
         cap_data = json.loads(pathlib.Path(args.capacity).read_text(encoding="utf-8")) if args.capacity else None
         data = run_quickstart(
             tasks,
@@ -3854,6 +4249,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             goal_min=max(0.0, min(1.0, args.goal_min)),
             max_wave0=max(1, args.max_wave0),
             tasks_path_hint=args.tasks,
+            goal_contract=gc_use,
+            harvest_mode=args.harvest,
+            repo_root=args.repo,
         )
         _emit_output(data, render_quickstart_md(data), args.fmt, args.out_json, args.out_md)
         return 0
@@ -3886,7 +4284,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if args.cmd == "plan":
-        tasks = load_tasks_json(args.tasks)
+        try:
+            tasks, gc_inline, _ = load_tasks_with_contract(args.tasks)
+            gc_use = _io.read_json_strict(args.goal_contract) if args.goal_contract else gc_inline
+            extra_res = [_rk.parse_resource_spec(s) for s in args.resource]
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         census_data = json.loads(pathlib.Path(args.census).read_text(encoding="utf-8")) if args.census else None
         profile_data = json.loads(pathlib.Path(args.profile).read_text(encoding="utf-8")) if args.profile else None
         if args.capacity:
@@ -3896,20 +4300,32 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             cap_data = None
         running_ids = [s.strip() for s in args.running_tasks.split(",") if s.strip()]
-        data = run_plan(
-            tasks,
-            census=census_data,
-            profile=profile_data,
-            capacity=cap_data,
-            running_task_ids=running_ids,
-            mode=args.mode,
-            endless_quota=args.endless_quota,
-            window_min=args.window_min,
-            reserve_buffer_ratio=max(0.0, min(0.8, args.reserve_buffer_ratio)),
-            goal_min=max(0.0, min(1.0, args.goal_min)),
-            max_burst_tasks=args.max_burst_tasks,
-        )
-        _emit_output(data, render_plan_md(data), args.fmt, args.out_json, args.out_md)
+        try:
+            data = run_plan(
+                tasks,
+                census=census_data,
+                profile=profile_data,
+                capacity=cap_data,
+                running_task_ids=running_ids,
+                mode=args.mode,
+                endless_quota=args.endless_quota,
+                window_min=args.window_min,
+                reserve_buffer_ratio=max(0.0, min(0.8, args.reserve_buffer_ratio)),
+                goal_min=max(0.0, min(1.0, args.goal_min)),
+                max_burst_tasks=args.max_burst_tasks,
+                goal_contract=gc_use,
+                profile_name=args.resource_profile,
+                extra_resources=extra_res,
+            )
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        md_out = _ops.render_dry_run_card(data) if args.dry_run else render_plan_md(data)
+        _emit_output(data, md_out, args.fmt, args.out_json, args.out_md)
+        if args.goal_strict and data.get("goal"):
+            bad = [f for f in data["goal"]["findings"] if f["severity"] in ("critical", "block")]
+            if bad:
+                return 3
         return 0
 
     if args.cmd == "suggest-fillers":
@@ -3933,6 +4349,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             curr_data,
             elapsed_min=args.elapsed_min,
             cache_keepalive_min=max(5.0, args.cache_keepalive_min),
+            allow_cache_cliff=args.allow_cache_cliff,
+            delivery_ratio=args.delivery_ratio,
+            expected_interval_min=args.expected_interval_min,
         )
         _emit_output(data, render_pace_md(data), args.fmt, args.out_json, args.out_md)
         return 0
@@ -3955,9 +4374,49 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             expiring_horizon_min=max(1.0, args.expiring_horizon_min),
             append_ledger_path=args.append_ledger,
             now_ts=now_ts,
+            artifacts_dir=args.artifacts_dir,
         )
-        _emit_output(data, render_report_md(data), args.fmt, args.out_json, args.out_md)
+        if args.card:
+            md_out = _ops.render_report_card(data, plan_data, scope_violations=args.scope_violations)
+        else:
+            md_out = render_report_md(data)
+        _emit_output(data, md_out, args.fmt, args.out_json, args.out_md)
         return 0
+
+    if args.cmd == "doctor":
+        data = _p2d.run_doctor()
+        _emit_output(data, _p2d.render_doctor_md(data), args.fmt, args.out_json, args.out_md)
+        return 0
+
+    if args.cmd == "verify-scope":
+        data = _ops.run_verify_scope(
+            args.repo,
+            args.write_scope,
+            base_ref=args.base_ref,
+            max_diff_lines=args.max_diff_lines,
+            forbidden_prefixes=args.forbidden,
+        )
+        _emit_output(data, _ops.render_verify_scope_md(data), args.fmt, args.out_json, args.out_md)
+        return 3 if (args.strict and data["verdict"] != "PASS") else 0
+
+    if args.cmd == "explain":
+        try:
+            tasks, _, _ = load_tasks_with_contract(args.tasks)
+            resources = [_rk.parse_resource_spec(s) for s in args.resource]
+            uni = _rk.evaluate_unified_plan(tasks, resources, explicit_profile=args.profile, mode=args.mode)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        exp = _rk.explain_task(uni, args.task_id)
+        if exp is None:
+            print(f"error: unknown task id '{args.task_id}'", file=sys.stderr)
+            return 2
+        md_exp = f"# Explain `{args.task_id}`\n\n- Band: `{exp['band']}` | Class: `{exp['goal_class']}`\n"
+        _emit_output(exp, md_exp, args.fmt, args.out_json, args.out_md)
+        return 0
+
+    if args.cmd == "governor":
+        return _dispatch_governor_cli(args)
 
     return 2
 

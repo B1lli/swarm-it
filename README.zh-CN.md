@@ -67,20 +67,24 @@ flowchart LR
 
 ---
 
-## CLI 速查表（8 个子命令 · 纯标准库）
+## CLI 速查表（12 个子命令 · 纯标准库）
 
 统一建议使用 `PYTHONDONTWRITEBYTECODE=1 python3 -B`，保持仓内 `0` 个 `__pycache__`。
 
 | 子命令 | 功能 | 常用参数 |
 | :--- | :--- | :--- |
-| `capacity` | 本机 CPU/RAM/Swap/磁盘余量与并发上限（`<200ms`） | `--disk-floor-gb 18`, `--format md\|json\|both` |
-| `quickstart` | Stage-0 Wave-0 先锋极速点火（`<0.5s`）+ 并行全盘命令 | `--tasks`, `--mode speed\|quota`, `--max-wave0 4` |
-| `census` | 多池额度/重置盘点 + 储备切道提示 `fallback_hints` | `--pools-json`, `--reserve-pct 10`, `--skip-local`, `--remote-cli`（可选） |
-| `profile` | 历史耗时分布建模（剔除挂机间隙） | `--sources codex,claude,antigravity`, `--custom-jsonl`, `--idle-gap-sec 1800` |
-| `plan` | 6 门并行检查与分波编排（`P0-BURST`/`P1-WAVE`/`P2-FILLER`/`HOLD`） | `--mode speed\|quota`, `--endless-quota`, `--auto-capacity`, `--running-tasks` |
-| `suggest-fillers` | 碎窗零风险高复利捡漏生成器 | `--repo .`, `--window-min 25`, `--tier flagship\|standard\|lean`, `--structure-only` |
-| `pace` | 区间消耗速率漂移监控 & 30m/50m 缓存保活提示 | `--prev-census`, `--curr-census`, `--cache-keepalive-min 50` |
-| `report` | 冲刺回本战报 + 脱敏自校准账本回写 | `--outcomes`, `--before-census`, `--after-census`, `--plan`, `--append-ledger` |
+| `capacity` | 正交 2D（`compute` × `disk`）本机余量与并发上限（`<200ms`） | `--disk-floor-gb 18`, `--format md\|json\|both` |
+| `doctor` | 环境、CLI、授权存在性、防休眠与 XDG 目录体检（`<300ms`） | `--format md\|json\|both` |
+| `quickstart` | Stage-0 Wave-0 点火（`<0.5s`）+ 可选 Stage -1 锚点抓取 | `--tasks`, `--mode speed\|quota`, `--harvest off\|fast` |
+| `census` | 多池额度/重置盘点 + 储备切道提示 `fallback_hints` | `--pools-json`, `--reserve-pct 10`, `--skip-local`, `--remote-cli` |
+| `profile` | 历史耗时分布建模（剔除挂机间隙） | `--sources codex,claude,antigravity`, `--custom-jsonl` |
+| `plan` | 6 门编排 + 统一 `q/head` 资源内核 + `GR01`–`GR12` | `--mode speed\|quota`, `--resource-profile`, `--resource`, `--dry-run`, `--goal-contract` |
+| `explain` | 零泄露输出单任务统一资源调度理由 | `--tasks`, `--task-id`, `--profile`, `--resource` |
+| `verify-scope` | 0-token `git diff` 核查是否越权修改 `write_scope` 外文件 | `--repo`, `--write-scope`, `--max-diff-lines`, `--strict` |
+| `suggest-fillers` | 碎窗零风险高复利捡漏生成器 | `--repo .`, `--window-min 25`, `--tier flagship\|standard\|lean` |
+| `pace` | 燃速监控 + `60m->50m` 防缓存悬崖钳制 + 滞后/空烧检测 | `--prev-census`, `--curr-census`, `--allow-cache-cliff`, `--delivery-ratio` |
+| `report` | 冲刺回本战报、`output_contract` 防假完成、加锁账本与 `--card` | `--outcomes`, `--append-ledger`, `--artifacts-dir`, `--card` |
+| `governor` | 纯 CAS 代际围栏 Swarm 总管控制面（无 TTL 防脑裂） | `decide\|init\|apply\|status\|handoff`, `--run-dir`, `--wait 0..3000` |
 
 ---
 

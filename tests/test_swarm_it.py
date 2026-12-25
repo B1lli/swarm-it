@@ -95,7 +95,8 @@ class TestCapacity(unittest.TestCase):
         self.assertAlmostEqual(si._parse_macos_vm_stat(vm_sample, 16.0), 0.61, places=2)
         self.assertAlmostEqual(si._parse_macos_swap_gb("vm.swapusage: used = 2048.0M"), 2.0, places=2)
         tot, avail, swap = si._parse_linux_meminfo(
-            "MemTotal:       16777216 kB\nMemAvailable:    8388608 kB\nSwapTotal:       4194304 kB\nSwapFree:        3145728 kB\n"
+            "MemTotal:       16777216 kB\nMemAvailable:    8388608 kB\n"
+            "SwapTotal:       4194304 kB\nSwapFree:        3145728 kB\n"
         )
         self.assertEqual((tot, avail, swap), (16.0, 8.0, 1.0))
 
@@ -287,10 +288,22 @@ class TestProfileAndPlan(unittest.TestCase):
                 ]
             }
             q_tasks = [
-                {"id": "t1-audit", "tier": "T1", "ev": 9.0, "urgency": 1.0, "p50_min": 8.0, "p90_min": 15.0, "read_only": True},
-                {"id": "t4-chore", "tier": "T4", "ev": 2.0, "urgency": 1.0, "p50_min": 1.0, "p90_min": 3.0, "read_only": True},
-                {"id": "t3-reroute-fast-queue", "tier": "T3", "ev": 4.0, "p50_min": 15.0, "p90_min": 20.0, "read_only": True},
-                {"id": "t3-queue-blocked", "tier": "T3", "ev": 4.0, "p50_min": 15.0, "p90_min": 22.0, "queue_wait_p90_min": 5.0, "read_only": True},
+                {
+                    "id": "t1-audit", "tier": "T1", "ev": 9.0, "urgency": 1.0,
+                    "p50_min": 8.0, "p90_min": 15.0, "read_only": True,
+                },
+                {
+                    "id": "t4-chore", "tier": "T4", "ev": 2.0, "urgency": 1.0,
+                    "p50_min": 1.0, "p90_min": 3.0, "read_only": True,
+                },
+                {
+                    "id": "t3-reroute-fast-queue", "tier": "T3", "ev": 4.0,
+                    "p50_min": 15.0, "p90_min": 20.0, "read_only": True,
+                },
+                {
+                    "id": "t3-queue-blocked", "tier": "T3", "ev": 4.0,
+                    "p50_min": 15.0, "p90_min": 22.0, "queue_wait_p90_min": 5.0, "read_only": True,
+                },
             ]
             qp = si.run_plan(q_tasks, census=cen, mode="quota", window_min=30.0)
             pmap = {x["id"]: x["assigned_pool"] for x in qp["execution_plan"]}
@@ -314,7 +327,11 @@ class TestFillersPaceReport(unittest.TestCase):
             root = pathlib.Path(td)
             (root / "src").mkdir()
             # Large untested file with TODO/FIXME markers
-            lines = ["# header\n"] + [f"x_{i} = {i}\n" for i in range(410)] + ["# TO" + "DO: check\n", "# FIX" + "ME: edge\n"]
+            lines = (
+                ["# header\n"]
+                + [f"x_{i} = {i}\n" for i in range(410)]
+                + ["# TO" + "DO: check\n", "# FIX" + "ME: edge\n"]
+            )
             (root / "src" / "big_mod.py").write_text("".join(lines), encoding="utf-8")
             (root / ".env").write_text("SECRET_VALUE=do_not_read_me\n", encoding="utf-8")
             (root / "src" / "a.py").write_text("val = 1\n", encoding="utf-8")
@@ -339,24 +356,60 @@ class TestFillersPaceReport(unittest.TestCase):
         prev = {
             "generated_at": "2026-06-01T12:00:00Z",
             "pools": [
-                {"id": "p-track", "remaining_pct": 70.0, "usable_pct": 60.0, "reserve_pct": 10.0, "minutes_to_reset": 120.0, "target_burn_pct_per_hr": 30.0},
-                {"id": "p-under", "remaining_pct": 70.0, "usable_pct": 60.0, "reserve_pct": 10.0, "minutes_to_reset": 120.0, "target_burn_pct_per_hr": 30.0},
-                {"id": "p-over", "remaining_pct": 70.0, "usable_pct": 60.0, "reserve_pct": 10.0, "minutes_to_reset": 120.0, "target_burn_pct_per_hr": 30.0},
-                {"id": "p-stall", "remaining_pct": 70.0, "usable_pct": 60.0, "reserve_pct": 10.0, "minutes_to_reset": 120.0, "target_burn_pct_per_hr": 30.0},
-                {"id": "p-reset", "remaining_pct": 20.0, "usable_pct": 10.0, "reserve_pct": 10.0, "minutes_to_reset": 10.0, "target_burn_pct_per_hr": 60.0},
-                {"id": "p-empty", "remaining_pct": 12.0, "usable_pct": 2.0, "reserve_pct": 10.0, "minutes_to_reset": 60.0, "target_burn_pct_per_hr": 2.0},
+                {
+                    "id": "p-track", "remaining_pct": 70.0, "usable_pct": 60.0,
+                    "reserve_pct": 10.0, "minutes_to_reset": 120.0, "target_burn_pct_per_hr": 30.0,
+                },
+                {
+                    "id": "p-under", "remaining_pct": 70.0, "usable_pct": 60.0,
+                    "reserve_pct": 10.0, "minutes_to_reset": 120.0, "target_burn_pct_per_hr": 30.0,
+                },
+                {
+                    "id": "p-over", "remaining_pct": 70.0, "usable_pct": 60.0,
+                    "reserve_pct": 10.0, "minutes_to_reset": 120.0, "target_burn_pct_per_hr": 30.0,
+                },
+                {
+                    "id": "p-stall", "remaining_pct": 70.0, "usable_pct": 60.0,
+                    "reserve_pct": 10.0, "minutes_to_reset": 120.0, "target_burn_pct_per_hr": 30.0,
+                },
+                {
+                    "id": "p-reset", "remaining_pct": 20.0, "usable_pct": 10.0,
+                    "reserve_pct": 10.0, "minutes_to_reset": 10.0, "target_burn_pct_per_hr": 60.0,
+                },
+                {
+                    "id": "p-empty", "remaining_pct": 12.0, "usable_pct": 2.0,
+                    "reserve_pct": 10.0, "minutes_to_reset": 60.0, "target_burn_pct_per_hr": 2.0,
+                },
                 {"id": "p-blocked", "eligible": False, "remaining_pct": 100.0, "usable_pct": 90.0},
             ],
         }
         curr = {
             "generated_at": "2026-06-01T12:30:00Z",
             "pools": [
-                {"id": "p-track", "remaining_pct": 55.0, "usable_pct": 45.0, "reserve_pct": 10.0, "minutes_to_reset": 90.0},
-                {"id": "p-under", "remaining_pct": 65.0, "usable_pct": 55.0, "reserve_pct": 10.0, "minutes_to_reset": 90.0},
-                {"id": "p-over", "remaining_pct": 40.0, "usable_pct": 30.0, "reserve_pct": 10.0, "minutes_to_reset": 90.0},
-                {"id": "p-stall", "remaining_pct": 70.0, "usable_pct": 60.0, "reserve_pct": 10.0, "minutes_to_reset": 90.0},
-                {"id": "p-reset", "remaining_pct": 95.0, "usable_pct": 85.0, "reserve_pct": 10.0, "minutes_to_reset": 300.0},
-                {"id": "p-empty", "remaining_pct": 10.0, "usable_pct": 0.0, "reserve_pct": 10.0, "minutes_to_reset": 30.0},
+                {
+                    "id": "p-track", "remaining_pct": 55.0, "usable_pct": 45.0,
+                    "reserve_pct": 10.0, "minutes_to_reset": 90.0,
+                },
+                {
+                    "id": "p-under", "remaining_pct": 65.0, "usable_pct": 55.0,
+                    "reserve_pct": 10.0, "minutes_to_reset": 90.0,
+                },
+                {
+                    "id": "p-over", "remaining_pct": 40.0, "usable_pct": 30.0,
+                    "reserve_pct": 10.0, "minutes_to_reset": 90.0,
+                },
+                {
+                    "id": "p-stall", "remaining_pct": 70.0, "usable_pct": 60.0,
+                    "reserve_pct": 10.0, "minutes_to_reset": 90.0,
+                },
+                {
+                    "id": "p-reset", "remaining_pct": 95.0, "usable_pct": 85.0,
+                    "reserve_pct": 10.0, "minutes_to_reset": 300.0,
+                },
+                {
+                    "id": "p-empty", "remaining_pct": 10.0, "usable_pct": 0.0,
+                    "reserve_pct": 10.0, "minutes_to_reset": 30.0,
+                },
                 {"id": "p-blocked", "eligible": False, "remaining_pct": 100.0, "usable_pct": 90.0},
             ],
         }
@@ -375,7 +428,13 @@ class TestFillersPaceReport(unittest.TestCase):
 
         # 50m elapsed triggers cache keepalive even when ON_TRACK
         prev_ok = {"generated_at": "2026-06-01T12:00:00Z", "pools": [prev["pools"][0]]}
-        curr_ok = {"generated_at": "2026-06-01T12:50:00Z", "pools": [{"id": "p-track", "remaining_pct": 45.0, "usable_pct": 35.0, "reserve_pct": 10.0, "minutes_to_reset": 70.0}]}
+        curr_ok = {
+            "generated_at": "2026-06-01T12:50:00Z",
+            "pools": [{
+                "id": "p-track", "remaining_pct": 45.0, "usable_pct": 35.0,
+                "reserve_pct": 10.0, "minutes_to_reset": 70.0,
+            }],
+        }
         pk = si.run_pace(prev_ok, curr_ok)
         self.assertEqual(pk["overall_action"], "ON_TRACK")
         self.assertTrue(pk["cache_keepalive_due"])
@@ -384,8 +443,14 @@ class TestFillersPaceReport(unittest.TestCase):
     def test_report_saved_from_expiry_and_idempotent_ledger(self) -> None:
         before = {
             "pools": [
-                {"id": "exp-pool", "remaining_pct": 70.0, "is_expiring": True, "minutes_to_reset": 90.0, "token_capacity_k": 2000.0},
-                {"id": "reset-pool", "remaining_pct": 15.0, "is_expiring": True, "minutes_to_reset": 10.0, "token_capacity_k": 2000.0},
+                {
+                    "id": "exp-pool", "remaining_pct": 70.0, "is_expiring": True,
+                    "minutes_to_reset": 90.0, "token_capacity_k": 2000.0,
+                },
+                {
+                    "id": "reset-pool", "remaining_pct": 15.0, "is_expiring": True,
+                    "minutes_to_reset": 10.0, "token_capacity_k": 2000.0,
+                },
             ]
         }
         after = {
@@ -395,10 +460,25 @@ class TestFillersPaceReport(unittest.TestCase):
             ]
         }
         outcomes = [
-            {"id": "t1", "status": "completed", "category": "research_or_audit", "model": "gpt-5", "actual_min": 10.0, "pred_p50_min": 8.0, "pred_p90_min": 15.0, "ev": 8.0, "tokens_k": 100, "ended_at": "2026-06-01T13:00:00Z"},
-            {"id": "t2", "status": "completed", "category": "research_or_audit", "model": "claude-sonnet", "actual_min": 18.0, "pred_p50_min": 8.0, "pred_p90_min": 15.0, "ev": 6.0, "tokens_k": 120, "ended_at": "2026-06-01T13:10:00Z"},
-            {"id": "t3", "status": "completed", "category": "micro_qa", "model": "gemini-flash", "actual_min": 2.0, "pred_p50_min": 2.0, "pred_p90_min": 5.0, "ev": 3.0, "tokens_k": 30, "ended_at": "2026-06-01T13:15:00Z"},
-            {"id": "t4", "status": "timeout", "category": "code_fix_and_test", "model": "codex", "actual_min": 30.0, "ev": 4.0, "tokens_k": 100, "ended_at": "2026-06-01T13:20:00Z"},
+            {
+                "id": "t1", "status": "completed", "category": "research_or_audit", "model": "gpt-5",
+                "actual_min": 10.0, "pred_p50_min": 8.0, "pred_p90_min": 15.0, "ev": 8.0,
+                "tokens_k": 100, "ended_at": "2026-06-01T13:00:00Z",
+            },
+            {
+                "id": "t2", "status": "completed", "category": "research_or_audit", "model": "claude-sonnet",
+                "actual_min": 18.0, "pred_p50_min": 8.0, "pred_p90_min": 15.0, "ev": 6.0,
+                "tokens_k": 120, "ended_at": "2026-06-01T13:10:00Z",
+            },
+            {
+                "id": "t3", "status": "completed", "category": "micro_qa", "model": "gemini-flash",
+                "actual_min": 2.0, "pred_p50_min": 2.0, "pred_p90_min": 5.0, "ev": 3.0,
+                "tokens_k": 30, "ended_at": "2026-06-01T13:15:00Z",
+            },
+            {
+                "id": "t4", "status": "timeout", "category": "code_fix_and_test", "model": "codex",
+                "actual_min": 30.0, "ev": 4.0, "tokens_k": 100, "ended_at": "2026-06-01T13:20:00Z",
+            },
         ]
         with tempfile.TemporaryDirectory() as td:
             ledger = pathlib.Path(td) / "ledger.jsonl"

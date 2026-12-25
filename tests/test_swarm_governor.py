@@ -1,0 +1,201 @@
+"""Unit tests for CAS-fenced Swarm Governor control plane."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import json
+import pathlib
+import sys
+import tempfile
+import unittest
+
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parents[1] / "skills" / "swarm-it" / "scripts"
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from swarm_it_lib import governor as gov  # noqa: E402
+
+
+class TestSwarmGovernor(unittest.TestCase):
+    def test_decide_thresholds_and_nested_spawn_cap(self) -> None:
+        self.assertEqual(gov.gov_decide({"tasks": 1})["mode"], "direct")
+        self.assertEqual(gov.gov_decide({"tasks": 2, "wall_min": 15})["mode"], "direct")
+        self.assertEqual(gov.gov_decide({"tasks": 5, "writers": 0, "max_task_min": 5})["mode"], "direct")
+        d_ded = gov.gov_decide(
+            {"tasks": 3, "wall_min": 20, "host": {"top_level_session": True, "nested_spawn": True}}
+        )
+        self.assertEqual(d_ded["mode"], "dedicated")
+        d_cap = gov.gov_decide(
+            {"tasks": 3, "wall_min": 20, "host": {"top_level_session": True, "nested_spawn": False}}
+        )
+        self.assertEqual(d_cap["mode"], "in_session")
+        self.assertTrue(d_cap["degraded"])
+        self.assertEqual(gov.gov_decide({"tasks": 4, "wall_min": 40, "host": {"headless": True}})["mode"], "headless")
+
+    def test_lifecycle_idempotent_dispatch_and_collisions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            rd = str(pathlib.Path(td) / "run1")
+            init = gov.gov_init(rd, {"goal": "Refactor client cleanly"}, lang="zh-CN", now_ts=1000)
+            f1 = init["fence"]
+
+            # Init refuses existing directory
+            with self.assertRaises(gov.GovError) as ctx:
+                gov.gov_init(rd, {"goal": "again"})
+            self.assertEqual(ctx.exception.code, gov.EXIT_GUARD)
+
+            # Register tasks + test prefix collision (src/a vs src/a/b hits; src/ab passes)
+            gov.gov_apply(rd, f1, [
+                {"type": "task", "id": "t1", "writes": ["src/a"], "claim": "wrapper"},
+                {"type": "task", "id": "t2", "writes": ["src/a/b"], "claim": "wrapper"},
+                {"type": "task", "id": "t3", "writes": ["src/ab"], "claim": "wrapper"},
+            ], now_ts=1001)
+            self.assertTrue(gov.writes_collide("src/a", "src/a/b"))
+            self.assertFalse(gov.writes_collide("src/a", "src/ab"))
+
+            r1 = gov.gov_apply(rd, f1, [{"type": "dispatch", "task": "t1"}], now_ts=1002)
+            did1 = r1["results"][0]["dispatch_id"]
+            self.assertTrue(r1["results"][0]["spawn"])
+            # Duplicate dispatch returns spawn: false
+            r1_dup = gov.gov_apply(rd, f1, [{"type": "dispatch", "task": "t1"}], now_ts=1003)
+            self.assertFalse(r1_dup["results"][0]["spawn"])
+            self.assertTrue(r1_dup["results"][0]["duplicate"])
+
+            # Colliding task rejected (state unchanged)
+            with self.assertRaises(gov.GovError) as col_ctx:
+                gov.gov_apply(rd, f1, [{"type": "dispatch", "task": "t2"}], now_ts=1004)
+            self.assertEqual(col_ctx.exception.code, gov.EXIT_GUARD)
+            self.assertIn("WRITE_COLLISION", col_ctx.exception.msg)
+
+            # Disjoint prefix allowed
+            r3 = gov.gov_apply(rd, f1, [{"type": "dispatch", "task": "t3"}], now_ts=1005)
+            self.assertTrue(r3["results"][0]["spawn"])
+            did3 = r3["results"][0]["dispatch_id"]
+
+            # Acknowledge and transition INIT -> WAVE0_IGNITED -> RAMPING -> DRAINING -> CLOSED
+            gov.gov_apply(rd, f1, [
+                {"type": "ack", "dispatch_id": did1, "result": "active", "handle": "h1"},
+                {"type": "ack", "dispatch_id": did3, "result": "active", "handle": "h3"},
+                {"type": "transition", "to": "WAVE0_IGNITED"},
+                {"type": "set", "field": "plan_digest", "value": "abc12345"},
+                {"type": "transition", "to": "RAMPING"},
+                {"type": "report", "dispatch_id": did1, "report": {
+                    "schema": gov.REPORT_SCHEMA, "dispatch_id": did1, "outcome": "done",
+                    "summary": "t1 done cleanly",
+                }},
+                {"type": "report", "dispatch_id": did3, "report": {
+                    "schema": gov.REPORT_SCHEMA, "dispatch_id": did3, "outcome": "done",
+                    "summary": "t3 done cleanly",
+                }},
+                {"type": "drop", "id": "t2"},
+                {"type": "transition", "to": "DRAINING"},
+                {"type": "transition", "to": "CLOSED"},
+            ], now_ts=1010)
+            rc, st = gov.gov_status(rd, fence=f1)
+            self.assertEqual(rc, gov.EXIT_OK)
+            self.assertEqual(st["status"], "CLOSED")
+
+    def test_dispatch_unknown_triple_barrier_and_dirty_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            rd = str(pathlib.Path(td) / "run_unk")
+            f1 = gov.gov_init(rd, {"goal": "Test unknown handling"}, now_ts=1000)["fence"]
+            gov.gov_apply(rd, f1, [
+                {"type": "task", "id": "tw", "writes": ["a.py"], "claim": "wrapper"},
+                {"type": "task", "id": "tp", "writes": ["b.py"], "claim": "prompt"},
+                {"type": "task", "id": "tn", "writes": ["c.py"], "claim": "none"},
+            ], now_ts=1001)
+            dw = gov.gov_apply(rd, f1, [{"type": "dispatch", "task": "tw"}], now_ts=1002)["results"][0]["dispatch_id"]
+            dp = gov.gov_apply(rd, f1, [{"type": "dispatch", "task": "tp"}], now_ts=1002)["results"][0]["dispatch_id"]
+            dn = gov.gov_apply(rd, f1, [{"type": "dispatch", "task": "tn"}], now_ts=1002)["results"][0]["dispatch_id"]
+
+            # Child cannot forge dispatch_unknown
+            with self.assertRaises(gov.GovError) as bad_rep:
+                gov.gov_apply(rd, f1, [{"type": "report", "dispatch_id": dw, "report": {
+                    "schema": gov.REPORT_SCHEMA, "dispatch_id": dw, "outcome": "dispatch_unknown", "summary": "x",
+                }}], now_ts=1003)
+            self.assertEqual(bad_rep.exception.code, gov.EXIT_BAD_INPUT)
+
+            # Governor marks unknown; none stays unknown without report
+            gov.gov_apply(rd, f1, [
+                {"type": "ack", "dispatch_id": dw, "result": "unknown"},
+                {"type": "ack", "dispatch_id": dp, "result": "unknown"},
+                {"type": "ack", "dispatch_id": dn, "result": "unknown"},
+            ], now_ts=1004)
+            rn = gov.gov_apply(rd, f1, [{"type": "reconcile", "dispatch_id": dn}], now_ts=1005)
+            self.assertEqual(rn["results"][0]["resolution"], "stay_unknown")
+
+            # Prompt with absent voids via tombstone
+            rp = gov.gov_apply(
+                rd, f1, [{"type": "reconcile", "dispatch_id": dp, "observed": "absent"}], now_ts=1005
+            )
+            self.assertEqual(rp["results"][0]["resolution"], "void_tombstone")
+            self.assertTrue((pathlib.Path(rd) / "attempts" / dp / "void").is_file())
+
+            # Wrapper alone voids via tombstone when attempt dir doesn't exist
+            rw = gov.gov_apply(rd, f1, [{"type": "reconcile", "dispatch_id": dw}], now_ts=1005)
+            self.assertEqual(rw["results"][0]["resolution"], "void_tombstone")
+
+            # Dirty worktree dead observation stays blocked and keeps write lock
+            dw2 = gov.gov_apply(
+                rd, f1, [{"type": "dispatch", "task": "tw", "attempt": 2}], now_ts=1006
+            )["results"][0]["dispatch_id"]
+            r_dirty = gov.gov_apply(
+                rd, f1, [{"type": "reconcile", "dispatch_id": dw2, "observed": "dead", "worktree_dirty": True}],
+                now_ts=1007,
+            )
+            self.assertEqual(r_dirty["results"][0]["resolution"], "dirty_blocked")
+
+    def test_cas_handoff_12_thread_race_and_cjk_handoff_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            rd = str(pathlib.Path(td) / "run_race")
+            f1 = gov.gov_init(rd, {"goal": "中文目标测试" * 20}, lang="zh-CN", now_ts=1000)["fence"]
+            gov.gov_apply(rd, f1, [
+                {"type": "task", "id": f"task-{i}", "writes": [f"dir{i}/"]} for i in range(5)
+            ] + [{"type": "note", "kind": "next", "text": "继续推进关键路径任务" * 10}], now_ts=1001)
+            for i in range(4):
+                gov.gov_apply(rd, f1, [{"type": "dispatch", "task": f"task-{i}"}], now_ts=1002)
+
+            offer = gov.gov_handoff(rd, fence=f1, now_ts=1003)
+            self.assertLessEqual(offer["handoff_bytes"], gov.MAX_HANDOFF_BYTES)
+            handoff_text = (pathlib.Path(rd) / "HANDOFF.md").read_text(encoding="utf-8")
+            self.assertNotIn(f1, handoff_text)
+
+            def _try_accept(_: int) -> bool:
+                try:
+                    gov.gov_handoff(rd, accept_epoch=1, now_ts=1004)
+                    return True
+                except gov.GovError as exc:
+                    return False if exc.code == gov.EXIT_FENCE else (_ for _ in ()).throw(exc)
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
+                wins = sum(1 for ok in ex.map(_try_accept, range(12)) if ok)
+            self.assertEqual(wins, 1)
+
+            # Old fence rejected everywhere
+            with self.assertRaises(gov.GovError) as stale:
+                gov.gov_status(rd, fence=f1)
+            self.assertEqual(stale.exception.code, gov.EXIT_FENCE)
+
+    def test_status_wait_limits_and_corrupt_state(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            rd = str(pathlib.Path(td) / "run_wait")
+            f1 = gov.gov_init(rd, {"goal": "Monitor test"}, now_ts=1000)["fence"]
+            with self.assertRaises(gov.GovError) as bad:
+                gov.gov_status(rd, fence=f1, wait_sec=3001)
+            self.assertEqual(bad.exception.code, gov.EXIT_BAD_INPUT)
+
+            # Corrupt state returns exit 5
+            (pathlib.Path(rd) / "state.json").write_text("{corrupt", encoding="utf-8")
+            with self.assertRaises(gov.GovError) as corr:
+                gov.gov_status(rd)
+            self.assertEqual(corr.exception.code, gov.EXIT_CORRUPT)
+
+            # No sensitive token/key substrings in freshly generated state.json
+            rd2 = str(pathlib.Path(td) / "run_clean")
+            gov.gov_init(rd2, {"goal": "Clean keys"}, now_ts=1000)
+            st_obj = json.loads((pathlib.Path(rd2) / "state.json").read_text(encoding="utf-8"))
+            for k in st_obj:
+                self.assertNotIn("token", k.lower())
+                self.assertNotIn("key", k.lower())
+
+
+if __name__ == "__main__":
+    unittest.main()

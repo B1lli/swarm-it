@@ -96,3 +96,8 @@ Reads directory structure, file line counts, doc presence, and optional integer 
 ## 9. Reserve-Floor Fallback Hints (`census`)
 
 Whenever any CLI pool reaches or nears its reserve floor (`at_or_below_reserve`, blocked/429, or `usable_pct <= 15%`), `census` adds a lightweight advisory string to `fallback_hints`. No desktop automation or remote tool is bundled or executed by default.
+
+## 10. On-Demand V3 Protocol Cards
+
+- **Swarm Governor (Swarm 总管)**: [governor.md](./governor.md) — pure CAS `epoch` fencing, `dispatch_unknown` triple barrier, unified 30m/50m monitoring.
+- **Stage -1 Goal Alignment**: [goal-alignment.md](./goal-alignment.md) — `goal_contract.v1`, `GR01`–`GR12`, read-only harvest, anti-Goodhart rules.

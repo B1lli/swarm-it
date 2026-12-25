@@ -42,7 +42,30 @@ for scoring formulas, host resource footprints, 6-gate rules, and JSON schemas.
 - **Zero secret or code-body leakage**: Read-only telemetry and structural scans only; never emit prompts, source bodies, tokens, keys, or raw home paths.
 - **Hard gates first & tier integrity**: Block unmounted gates (`gates_mounted: false`); never downgrade `T1`/`T2` blind audits to `lean` pools; avoid wasting `flagship` quota on `T4` chores in `quota` mode.
 
+## Swarm Governor (Swarm 总管)
+
+Before dispatching a swarm, run `governor decide`. Follow `mode`:
+- `direct`: no governor; run inline or with plain children.
+- `dedicated`: `governor init`, then `governor handoff`; launch one separate
+  session with the run dir and [governor.md](./references/governor.md).
+- `in_session` / `headless`: take the role here; children still do all edits.
+
+Keep one governor per run (it is also the only monitor). Redirect via
+`steer.txt` in the run dir. Match the user's language naturally; keep JSON
+enums and CLI flags ASCII.
+
+## Stage -1: Goal Alignment & Anti-Goodhart
+
+If `tasks.json` has `goal_contract` (or pass `--goal-contract PATH`), `quickstart`
+and `plan` enforce `GR01`–`GR12` without discounting `goal_alignment`. See
+[goal-alignment.md](./references/goal-alignment.md). Pass `--harvest fast` on
+`quickstart` for read-only L1 anchor capture (`off` keeps `<0.5s`).
+
 ## Workflow (Use What You Have)
+
+Run `doctor` (`<300ms`) first on a new machine to check CLIs, sleep inhibitor,
+XDG dirs (`~/.cache/swarm-it/runs/`, `~/.local/share/swarm-it/ledger.jsonl`),
+and 2D `(compute, disk)` host tiers.
 
 ### Stage 0 (<= 30s) — Host Probe + Wave-0 Fast Ignition
 
@@ -103,6 +126,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py plan \
 
 Enforces all 6 gates: (G1) goal & red lines, (G2) `gates_mounted`, (G3) write-scope / read-after-write / verify locks / human-review caps (plus `--running-tasks`), (G4) DAG & cycle check, (G5) `p90 + queue_wait_p90 <= fit_limit` & Fast/Tail split, (G6) host headroom + pool capacity + peak-hour avoidance (`quota` mode) + tier integrity.
 
+Unified resource flags: `--resource-profile deadline_sprint|expiring_harvest|attention_first|budget_strict|specialty_conserve|auto` (`--mode speed|quota` aliases) and `--resource ID=HAVE/CAP[,...]`. Use `--dry-run` for a blast-radius card with hotspot warnings and `merge_order`, `explain --task-id <id>` for zero-leak reasoning, and `verify-scope --repo . --write-scope <path>` post-run (0-token `git diff` audit).
+
 ### Stage 4 — Spare-Window Zero-Risk Fillers (`quota` Mode)
 
 ```bash
@@ -122,7 +147,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py pace \
 ```
 
 - Action directives: `ON_TRACK`, `UNDER_BURNING_RAMP_UP`, `OVER_BURNING_THROTTLE` (`0.8x` backoff, never `0.5x`), `POOL_STALLED_REBALANCE`, `RESET_DETECTED`, `EXHAUSTED_OR_RESERVE`.
-- **Prompt-cache keepalive rule**: Check every **30 minutes** (near reset or during drift) or **50 minutes** (steady state). **Avoid 60-minute intervals** — polling right at 60m frequently crosses 1-hour prompt-cache TTL boundaries and forces expensive cache rebuilds.
+- **Prompt-cache keepalive rule**: Check every **30m** (near reset/drift) or **50m** (steady). **Avoid 60m** — `pace` clamps `>=55m` to `50m` unless `--allow-cache-cliff` is set. Detects `DELIVERY_LAG`, `THRASHING_BURN`, and `CLOCK_GAP`.
 
 ### Stage 6 — Sprint ROI Report & Self-Calibrating Ledger
 
@@ -132,4 +157,4 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py report 
   --plan plan.json --append-ledger ledger.jsonl --format both --out-md report.md
 ```
 
-Tracks **Saved from Expiry**, completion vs waste rate, EV realization, and P50/P90 calibration error. Appended ledger rows are sanitized numeric records (`record_hash` deduplicated) ready to feed straight back into `profile --custom-jsonl ledger.jsonl`.
+Tracks **Saved from Expiry**, waste rate (`invalid_output` via `output_contract`), EV realization, and P50/P90 error. Use `--card` for a zero-leak shareable card. Ledger rows use locked sanitized records (`record_hash` deduplicated) for `profile --custom-jsonl`.

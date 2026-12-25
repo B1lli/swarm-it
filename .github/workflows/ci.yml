@@ -18,7 +18,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Run unit tests and sanitization gate
+      - name: Run budget gate, sanitization gate, and unit tests
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python3 -B -m unittest discover -s tests -v
@@ -28,11 +28,15 @@ jobs:
         run: |
           SCRIPT="skills/swarm-it/scripts/swarm_it.py"
           python3 -B "$SCRIPT" capacity --format json > /tmp/cap.json
-          python3 -B "$SCRIPT" quickstart --tasks examples/sample_tasks.json --capacity /tmp/cap.json --mode speed --format json > /tmp/qs.json
+          python3 -B "$SCRIPT" doctor --format json > /tmp/doc.json
+          python3 -B "$SCRIPT" quickstart --tasks examples/sample_tasks.json --capacity /tmp/cap.json --mode speed --harvest fast --repo . --format json > /tmp/qs.json
           python3 -B "$SCRIPT" census --skip-remote --skip-local --pools-json examples/sample_pools.json --format json > /tmp/census.json
           python3 -B "$SCRIPT" profile --sources "" --custom-jsonl examples/sample_outcomes.jsonl --format json > /tmp/prof.json
-          python3 -B "$SCRIPT" plan --tasks examples/sample_tasks.json --mode speed --endless-quota --capacity /tmp/cap.json --format json > /tmp/plan_speed.json
+          python3 -B "$SCRIPT" plan --tasks examples/sample_tasks.json --mode speed --endless-quota --capacity /tmp/cap.json --dry-run --format both > /tmp/plan_speed.txt
           python3 -B "$SCRIPT" plan --tasks examples/sample_tasks.json --mode quota --census /tmp/census.json --profile /tmp/prof.json --capacity /tmp/cap.json --format json > /tmp/plan_quota.json
+          python3 -B "$SCRIPT" explain --tasks examples/sample_tasks.json --task-id auth-edge-audit --mode speed --format json > /tmp/explain.json
+          python3 -B "$SCRIPT" verify-scope --repo . --write-scope README.md --format json > /tmp/vscope.json
           python3 -B "$SCRIPT" suggest-fillers --repo . --window-min 25 --tier flagship --format json > /tmp/fillers.json
           python3 -B "$SCRIPT" pace --prev-census /tmp/census.json --curr-census /tmp/census.json --elapsed-min 30 --format json > /tmp/pace.json
-          python3 -B "$SCRIPT" report --outcomes examples/sample_outcomes.jsonl --before-census /tmp/census.json --plan /tmp/plan_quota.json --format json > /tmp/report.json
+          python3 -B "$SCRIPT" report --outcomes examples/sample_outcomes.jsonl --before-census /tmp/census.json --plan /tmp/plan_quota.json --card --format md > /tmp/report_card.md
+          echo '{"tasks":3,"writers":2,"wall_min":25,"host":{"top_level_session":true,"nested_spawn":true}}' | python3 -B "$SCRIPT" governor decide > /tmp/gov_decide.json

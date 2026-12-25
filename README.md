@@ -67,20 +67,24 @@ flowchart LR
 
 ---
 
-## CLI Cheat Sheet (8 Subcommands, Pure Stdlib)
+## CLI Cheat Sheet (12 Subcommands, Pure Stdlib)
 
 Always run with `PYTHONDONTWRITEBYTECODE=1 python3 -B` to keep repositories free of `__pycache__`.
 
 | Subcommand | Purpose | Key Flags |
 | :--- | :--- | :--- |
-| `capacity` | Live host CPU/RAM/swap/disk headroom & safe concurrency (`<200ms`) | `--disk-floor-gb 18`, `--format md\|json\|both` |
-| `quickstart` | Stage-0 Wave-0 vanguard picker (`<0.5s`) + parallel Track B commands | `--tasks`, `--mode speed\|quota`, `--max-wave0 4` |
-| `census` | Multi-pool quota/reset inventory + reserve `fallback_hints` | `--pools-json`, `--reserve-pct 10`, `--skip-local`, `--remote-cli` (optional) |
-| `profile` | Read-only historical duration profiler (strips idle gaps) | `--sources codex,claude,antigravity`, `--custom-jsonl`, `--idle-gap-sec 1800` |
-| `plan` | 6-gate parallel planner (`P0-BURST`/`P1-WAVE`/`P2-FILLER`/`HOLD`) | `--mode speed\|quota`, `--endless-quota`, `--auto-capacity`, `--running-tasks` |
-| `suggest-fillers` | Read-only spare-window zero-risk high-compounding task generator | `--repo .`, `--window-min 25`, `--tier flagship\|standard\|lean`, `--structure-only` |
-| `pace` | Zero-token burn-rate drift monitor & 30m/50m prompt-cache keepalive | `--prev-census`, `--curr-census`, `--cache-keepalive-min 50` |
-| `report` | Sprint ROI report + idempotent sanitized duration ledger | `--outcomes`, `--before-census`, `--after-census`, `--plan`, `--append-ledger` |
+| `capacity` | Orthogonal 2D `(compute, disk)` host headroom & safe concurrency (`<200ms`) | `--disk-floor-gb 18`, `--format md\|json\|both` |
+| `doctor` | Environment, CLI, auth-presence, sleep-inhibitor & XDG health check (`<300ms`) | `--format md\|json\|both` |
+| `quickstart` | Stage-0 Wave-0 vanguard picker (`<0.5s`) + optional Stage -1 L1 harvest | `--tasks`, `--mode speed\|quota`, `--harvest off\|fast` |
+| `census` | Multi-pool quota/reset inventory + reserve `fallback_hints` | `--pools-json`, `--reserve-pct 10`, `--skip-local`, `--remote-cli` |
+| `profile` | Read-only historical duration profiler (strips idle gaps) | `--sources codex,claude,antigravity`, `--custom-jsonl` |
+| `plan` | 6-gate planner + unified `q/head` resource kernel + `GR01`–`GR12` | `--mode speed\|quota`, `--resource-profile`, `--resource`, `--dry-run`, `--goal-contract` |
+| `explain` | Zero-leak unified resource decision breakdown for a task | `--tasks`, `--task-id`, `--profile`, `--resource` |
+| `verify-scope` | 0-token `git diff` audit against allowed `write_scope` | `--repo`, `--write-scope`, `--max-diff-lines`, `--strict` |
+| `suggest-fillers` | Read-only spare-window zero-risk high-compounding task generator | `--repo .`, `--window-min 25`, `--tier flagship\|standard\|lean` |
+| `pace` | Burn-rate drift monitor + `60m->50m` cache-cliff clamp + lag/thrash guards | `--prev-census`, `--curr-census`, `--allow-cache-cliff`, `--delivery-ratio` |
+| `report` | Sprint ROI report, `output_contract` check, locked ledger & `--card` | `--outcomes`, `--append-ledger`, `--artifacts-dir`, `--card` |
+| `governor` | CAS-fenced Swarm Governor control plane (no TTL split-brain) | `decide\|init\|apply\|status\|handoff`, `--run-dir`, `--wait 0..3000` |
 
 ---
 

@@ -7,6 +7,10 @@
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB.svg)](https://www.python.org/)
 [![Dependencies: Zero](https://img.shields.io/badge/dependencies-zero%20stdlib%20only-brightgreen.svg)]()
 
+[![swarm-it — Worried your quota's going to waste? Swarm it.](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/github_social_preview.png)](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4)
+
+**[▶ Watch 30s Demo (1080p MP4)](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4)** · **[Release v3.0.1](https://github.com/B1lli/swarm-it/releases/tag/v3.0.1)**
+
 **Free & open-source (MIT) · Pure Python 3.9+ stdlib · Zero dependencies**
 
 **Worried your quota's going to waste? Swarm it.**

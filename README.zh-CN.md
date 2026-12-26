@@ -7,6 +7,10 @@
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB.svg)](https://www.python.org/)
 [![Dependencies: Zero](https://img.shields.io/badge/dependencies-zero%20stdlib%20only-brightgreen.svg)]()
 
+[![swarm-it — 额度快清零？赶紧 Swarm it](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/github_social_preview.png)](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4)
+
+**[▶ 观看 30 秒演示视频（1080p MP4）](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4)** · **[下载 Release v3.0.1](https://github.com/B1lli/swarm-it/releases/tag/v3.0.1)**
+
 **免费开源 (MIT) · 纯 Python 3.9+ 标准库 · 零第三方依赖**
 
 **赶死线时跑得更快，额度快清零时不白白浪费。**

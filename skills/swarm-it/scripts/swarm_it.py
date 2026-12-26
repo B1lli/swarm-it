@@ -629,10 +629,7 @@ def probe_machine_capacity(
     """Read-only live host probe (<200ms) for macOS and Linux."""
     sys_name = platform.system().lower()
     cores = os.cpu_count() or 4
-    try:
-        l1, l5, l15 = os.getloadavg()
-    except OSError:
-        l1, l5, l15 = (0.0, 0.0, 0.0)
+    l1, l5, l15 = _p2d.safe_getloadavg()
 
     total_ram_gb = 16.0
     avail_ram_gb = 8.0
@@ -657,15 +654,17 @@ def probe_machine_capacity(
             total_ram_gb, avail_ram_gb, swap_used_gb = _parse_linux_meminfo(mem_text)
         except OSError:
             pass
+    elif sys_name == "windows":
+        total_ram_gb, avail_ram_gb = _p2d.probe_windows_ram_gb()
 
     expanded = os.path.expanduser(disk_path)
     try:
-        du = shutil.disk_usage(expanded if os.path.exists(expanded) else "/")
+        du = shutil.disk_usage(expanded if os.path.exists(expanded) else os.path.abspath(os.sep))
         disk_free_gb = round(du.free / (1024.0 ** 3), 2)
     except OSError:
         disk_free_gb = 50.0
 
-    ps_out = _run_cmd_text(["ps", "-eo", "pcpu,rss,comm"])
+    ps_out = "" if sys_name == "windows" else _run_cmd_text(["ps", "-eo", "pcpu,rss,comm"])
     ps_summary = _parse_ps_summary(ps_out) if ps_out else {"active_process_counts": {}, "cpu_hogs": []}
     blocked_ewma = _p2d.probe_linux_procs_blocked()
     io_stress, io_mode = _p2d.probe_linux_io_stress()
@@ -1497,10 +1496,12 @@ def probe_remote_queue_quota(mb_cli: str, timeout_sec: float = 10.0) -> Tuple[Li
     expanded = os.path.expanduser(mb_cli)
     if not os.path.isfile(expanded):
         return ([], ["queue_cli_not_found"])
+    low = expanded.lower()
     cmd = (
         ["node", expanded, "quota", "status"]
-        if expanded.endswith((".js", ".mjs", ".cjs"))
-        else [expanded, "quota", "status"]
+        if low.endswith((".js", ".mjs", ".cjs"))
+        else ([sys.executable, "-B", expanded, "quota", "status"] if low.endswith(".py")
+              else [expanded, "quota", "status"])
     )
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec, check=False)

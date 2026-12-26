@@ -497,7 +497,12 @@ def make_cap_record(member_id: str, now_iso: str) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def _safe_git_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
-    env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SSH_AUTH_SOCK") if k in os.environ}
+    keep = (
+        "PATH", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "LANG", "LC_ALL",
+        "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC", "PATHEXT",
+        "APPDATA", "LOCALAPPDATA", "SSH_AUTH_SOCK",
+    )
+    env = {k: os.environ[k] for k in keep if k in os.environ}
     env.update(
         {
             "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_LITERAL_PATHSPECS": "1",
@@ -1330,12 +1335,14 @@ def run_verify_profile(
     argv = [sys.executable if a == "{python}" else a for a in profile["argv"]]
     cwd = str(wt_path.resolve())
     with tempfile.TemporaryDirectory(prefix="swarm-prof-home-") as empty_home:
-        env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "TMPDIR") if k in os.environ}
-        env.update({"HOME": empty_home, "PYTHONDONTWRITEBYTECODE": "1"})
+        keep_k = ("PATH", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "TEMP", "TMP", "COMSPEC", "PATHEXT")
+        env = {k: os.environ[k] for k in keep_k if k in os.environ}
+        env.update({"HOME": empty_home, "USERPROFILE": empty_home, "PYTHONDONTWRITEBYTECODE": "1"})
         try:
             proc = subprocess.Popen(
                 argv, cwd=cwd, env=env, shell=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 start_new_session=(os.name != "nt"),
+                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
             )
             try:
                 out_b, _ = proc.communicate(timeout=float(profile["timeout_sec"]))

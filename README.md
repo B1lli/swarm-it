@@ -6,6 +6,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB.svg)](https://www.python.org/)
 [![Dependencies: Zero](https://img.shields.io/badge/dependencies-zero%20stdlib%20only-brightgreen.svg)]()
+[![macOS: verified](https://img.shields.io/badge/macOS-verified-brightgreen.svg)]()
+[![Windows / WSL: beta](https://img.shields.io/badge/Windows%20%2F%20WSL-beta-yellow.svg)]()
 
 [![swarm-it — Worried your quota's going to waste? Swarm it.](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/github_social_preview.png)](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4)
 
@@ -13,7 +15,7 @@
 
 **Free & open-source (MIT) · Pure Python 3.9+ stdlib · Zero dependencies**
 
-`B1lli/swarm-it` is a pure Python 3.9+ stdlib Agent Skill and CLI (no Docker, no Node runtime, no MCP server required).
+`B1lli/swarm-it` is a pure Python 3.9+ stdlib Agent Skill and CLI (no Docker, no Node runtime, no MCP server required). Platform status: **macOS is verified**, Linux runs in CI, and **Windows / WSL support is in beta**.
 
 **Worried your quota's going to waste? Swarm it.**
 

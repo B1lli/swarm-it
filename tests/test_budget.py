@@ -16,7 +16,7 @@ MAX_CLI_SUBCOMMANDS = 12
 # Fallback stdlib allowlist for Python 3.9 (sys.stdlib_module_names arrived in 3.10).
 _PY39_STDLIB = frozenset(
     {
-        "__future__", "argparse", "collections", "contextlib", "datetime",
+        "__future__", "argparse", "collections", "contextlib", "ctypes", "datetime",
         "fcntl", "glob", "hashlib", "json", "math", "msvcrt", "os",
         "pathlib", "platform", "re", "secrets", "shutil", "subprocess",
         "sys", "tempfile", "threading", "time", "typing", "unicodedata",

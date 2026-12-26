@@ -59,10 +59,14 @@ def _commit_files(path: pathlib.Path, branch: str, files: dict[str, str], msg: s
     return _git_run(path, "rev-parse", "HEAD")
 
 
-def _team_cli(*args: str, env_extra: dict[str, str] | None = None) -> tuple[int, str, str]:
+def _team_cli(*args: str, env_extra: dict[str, str | None] | None = None) -> tuple[int, str, str]:
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     if env_extra:
-        env.update(env_extra)
+        for k, v in env_extra.items():
+            if v is None:
+                env.pop(k, None)
+            else:
+                env[k] = v
     proc = subprocess.run(
         [sys.executable, "-B", str(TEAM_SCRIPT), *args],
         capture_output=True,
@@ -71,6 +75,10 @@ def _team_cli(*args: str, env_extra: dict[str, str] | None = None) -> tuple[int,
         check=False,
     )
     return (proc.returncode, proc.stdout, proc.stderr)
+
+
+def _home_env(path: pathlib.Path) -> dict[str, str | None]:
+    return {"HOME": str(path), "USERPROFILE": str(path), "HOMEDRIVE": None, "HOMEPATH": None}
 
 
 class TestTeamFederationUnit(unittest.TestCase):
@@ -467,6 +475,14 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         self.assertEqual(rc_nr, 3)
         self.assertIn("NO_RESET_FOREVER", err_nr)
 
+    def _symlink_or_skip(self, src: str, dst: pathlib.Path) -> None:
+        try:
+            os.symlink(src, str(dst))
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("symlink creation requires elevated privilege on Windows")
+            raise
+
     def test_verify_rejects_symlink_and_out_of_scope_rename(self) -> None:
         self.assertEqual(self._adv(self.clone_b, "dev-b", 90, 10, 50)[0], 0)
         work = self.root / "sym-repo"
@@ -484,9 +500,19 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         )
         self.assertEqual(rc, 0)
         claim = json.loads(out)["claim"]
-        _git_run(work, "checkout", "-B", claim["branch"])
+
+        # First verify flags DRIFT on rename outside scope (works without symlink privilege)
+        _git_run(work, "checkout", "-B", claim["branch"] + "-r", "main")
         (work / "src").mkdir(exist_ok=True)
-        os.symlink("../outside.txt", str(work / "src" / "evil_link"))
+        (work / "outside.txt").rename(work / "src" / "moved.txt")
+        _git_run(work, "add", "-A")
+        _git_run(work, "commit", "-m", "rename from outside")
+        ren_commit = _git_run(work, "rev-parse", "HEAD")
+
+        # Next check symlink commit rejected by complete --repo-dir
+        _git_run(work, "checkout", "-B", claim["branch"], "main")
+        (work / "src").mkdir(exist_ok=True)
+        self._symlink_or_skip("../outside.txt", work / "src" / "evil_link")
         _git_run(work, "add", ".")
         _git_run(work, "commit", "-m", "add symlink")
         bad_commit = _git_run(work, "rev-parse", "HEAD")
@@ -498,13 +524,6 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         self.assertEqual(rc_c, 3)
         self.assertIn("symlink_rejected", err_c)
 
-        # Complete without --repo-dir, then verify flags DRIFT on rename outside scope
-        _git_run(work, "checkout", "-B", claim["branch"] + "-r", "main")
-        (work / "src").mkdir(exist_ok=True)
-        (work / "outside.txt").rename(work / "src" / "moved.txt")
-        _git_run(work, "add", "-A")
-        _git_run(work, "commit", "-m", "rename from outside")
-        ren_commit = _git_run(work, "rev-parse", "HEAD")
         self.assertEqual(
             _team_cli(
                 "complete", "--team-repo", str(self.clone_b), "--task-id", "sym-task",
@@ -1021,7 +1040,9 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         fake_home.mkdir()
         self._write_fake_telemetry(fake_home, codex_used=40.0, claude_util=0.15)  # codex=60%, claude=85%
         xdg_join = self.root / "join-xdg"
-        env_j = {"HOME": str(fake_home), "SWARM_IT_HOME": str(xdg_join), "SWARM_IT_TEAM_REPO": ""}
+        env_j: dict[str, str | None] = {
+            **_home_env(fake_home), "SWARM_IT_HOME": str(xdg_join), "SWARM_IT_TEAM_REPO": "",
+        }
 
         # 1. Fail-closed before writing policy when --opt-in is missing
         rc_no, _, err_no = _team_cli(
@@ -1085,7 +1106,7 @@ class TestTeamFederationGitE2E(unittest.TestCase):
             "join", "--remote", str(self.remote), "--member", "empty-node", "--opt-in",
             "--auto-quota", "--max-contribution-pct", "40", "--allowed-repo", "app-core",
             "--now", self.now,
-            env_extra={"HOME": str(empty_home), "SWARM_IT_HOME": str(self.root / "ex"), "SWARM_IT_TEAM_REPO": ""},
+            env_extra={**_home_env(empty_home), "SWARM_IT_HOME": str(self.root / "ex"), "SWARM_IT_TEAM_REPO": ""},
         )
         self.assertEqual(rc_e, 2)
         self.assertIn("AUTO_QUOTA_UNAVAILABLE", err_e)
@@ -1098,7 +1119,7 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         rc_s, _, err_s = _team_cli(
             "advertise", "--opt-in", "--auto-quota", "--max-contribution-pct", "40",
             "--allowed-repo", "app-core", "--allowed-branch-prefix", "team/",
-            "--now", self.now, env_extra={**env_j, "HOME": str(stale_home)},
+            "--now", self.now, env_extra={**env_j, **_home_env(stale_home)},
         )
         self.assertEqual(rc_s, 2)
         self.assertIn("AUTO_QUOTA_UNAVAILABLE", err_s)
@@ -1109,7 +1130,7 @@ class TestTeamFederationGitE2E(unittest.TestCase):
             "advertise", "--opt-in", "--auto-quota", "--reserve-pct", "20",
             "--max-contribution-pct", "40", "--allowed-repo", "app-core",
             "--allowed-branch-prefix", "team/", "--now", self.now,
-            env_extra={**env_j, "HOME": str(low_home)},
+            env_extra={**env_j, **_home_env(low_home)},
         )
         self.assertEqual(rc_l, 2)
         self.assertIn("AUTO_QUOTA_UNAVAILABLE", err_l)
@@ -1451,7 +1472,7 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         self.assertEqual(rc_sr, 0)
         sr_cl = json.loads(out_sr)["claim"]
         _git_run(work, "checkout", "-B", sr_cl["branch"], base_sha)
-        os.symlink("README.md", str(work / "src" / "bad_sym"))
+        self._symlink_or_skip("README.md", work / "src" / "bad_sym")
         _git_run(work, "add", ".")
         _git_run(work, "commit", "-m", "sym")
         sym_sha = _git_run(work, "rev-parse", "HEAD")

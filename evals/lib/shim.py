@@ -56,7 +56,7 @@ def os_boundary_shim(
     prev_audit = _ACTIVE_AUDIT
     _ACTIVE_AUDIT = audit_log
 
-    orig_loadavg = os.getloadavg
+    orig_loadavg = getattr(os, "getloadavg", None)
     orig_cpu_count = os.cpu_count
     orig_disk_usage = shutil.disk_usage
     orig_system = platform.system
@@ -64,6 +64,9 @@ def os_boundary_shim(
     orig_read_text = pathlib.Path.read_text
     orig_path_env = os.environ.get("PATH")
     orig_home_env = os.environ.get("HOME")
+    orig_userprofile_env = os.environ.get("USERPROFILE")
+    orig_homedrive_env = os.environ.get("HOMEDRIVE")
+    orig_homepath_env = os.environ.get("HOMEPATH")
     orig_remote_env = os.environ.get("SWARM_IT_REMOTE_CLI")
 
     try:
@@ -133,27 +136,35 @@ def os_boundary_shim(
             os.environ["PATH"] = ""
             os.environ.pop("SWARM_IT_REMOTE_CLI", None)
             if virtual_host and virtual_host.get("readonly_home"):
-                os.environ["HOME"] = str(virtual_host["readonly_home"])
+                ro_h = str(virtual_host["readonly_home"])
+                os.environ["HOME"] = ro_h
+                os.environ["USERPROFILE"] = ro_h
+                os.environ.pop("HOMEDRIVE", None)
+                os.environ.pop("HOMEPATH", None)
 
         yield audit_log
     finally:
-        os.getloadavg = orig_loadavg
+        if orig_loadavg is None:
+            if hasattr(os, "getloadavg"):
+                delattr(os, "getloadavg")
+        else:
+            os.getloadavg = orig_loadavg
         os.cpu_count = orig_cpu_count
         shutil.disk_usage = orig_disk_usage
         platform.system = orig_system
         subprocess.run = orig_run
         pathlib.Path.read_text = orig_read_text
         if bare_env:
-            if orig_path_env is None:
-                os.environ.pop("PATH", None)
-            else:
-                os.environ["PATH"] = orig_path_env
-            if orig_home_env is None:
-                os.environ.pop("HOME", None)
-            else:
-                os.environ["HOME"] = orig_home_env
-            if orig_remote_env is None:
-                os.environ.pop("SWARM_IT_REMOTE_CLI", None)
-            else:
-                os.environ["SWARM_IT_REMOTE_CLI"] = orig_remote_env
+            for key, orig_val in (
+                ("PATH", orig_path_env),
+                ("HOME", orig_home_env),
+                ("USERPROFILE", orig_userprofile_env),
+                ("HOMEDRIVE", orig_homedrive_env),
+                ("HOMEPATH", orig_homepath_env),
+                ("SWARM_IT_REMOTE_CLI", orig_remote_env),
+            ):
+                if orig_val is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = orig_val
         _ACTIVE_AUDIT = prev_audit

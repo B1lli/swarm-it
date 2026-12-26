@@ -37,10 +37,14 @@ def _git_run(cwd: pathlib.Path, *args: str) -> str:
     return proc.stdout.strip()
 
 
-def _cli(script: pathlib.Path, *args: str, env_extra: dict[str, str] | None = None) -> tuple[int, str, str]:
+def _cli(script: pathlib.Path, *args: str, env_extra: dict[str, str | None] | None = None) -> tuple[int, str, str]:
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     if env_extra:
-        env.update(env_extra)
+        for k, v in env_extra.items():
+            if v is None:
+                env.pop(k, None)
+            else:
+                env[k] = v
     proc = subprocess.run([sys.executable, "-B", str(script), *args], capture_output=True, text=True,
                           env=env, check=False)
     return (proc.returncode, proc.stdout, proc.stderr)
@@ -107,7 +111,7 @@ class TestTeamRunnerUnit(unittest.TestCase):
         self.assertNotIn("OPENAI_API_KEY", env)
         self.assertNotIn("ANTHROPIC_API_KEY", env)
         self.assertNotIn("SSH_AUTH_SOCK", env)
-        self.assertTrue(env["PATH"].startswith("/opt/bin:"))
+        self.assertTrue(env["PATH"].startswith(f"/opt/bin{os.pathsep}"))
 
     def test_resolve_agent_bin_nvm_sort_and_unsafe_perms(self) -> None:
         with tempfile.TemporaryDirectory(prefix="swarm-bin-") as tmp:
@@ -119,24 +123,28 @@ class TestTeamRunnerUnit(unittest.TestCase):
                 f = d / "myagent"
                 f.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
                 os.chmod(f, 0o755)
-            old_h, old_p = os.environ.get("HOME"), os.environ.get("PATH")
-            os.environ["HOME"], os.environ["PATH"] = str(root), "/nonexistent"
+            old_env = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "PATH")}
+            os.environ["HOME"], os.environ["USERPROFILE"], os.environ["PATH"] = str(root), str(root), "/nonexistent"
+            os.environ.pop("HOMEDRIVE", None)
+            os.environ.pop("HOMEPATH", None)
             try:
                 resolved, bdir = srun.resolve_agent_bin("myagent")
             finally:
-                if old_h is not None:
-                    os.environ["HOME"] = old_h
-                if old_p is not None:
-                    os.environ["PATH"] = old_p
+                for k, v in old_env.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
             self.assertEqual(resolved, str(v20 / "myagent"))
             self.assertEqual(bdir, str(v20))
 
-            bad = root / "world_write"
-            bad.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            os.chmod(bad, 0o777)
-            with self.assertRaises(ts.TeamError) as ctx:
-                srun.resolve_agent_bin("codex", str(bad))
-            self.assertEqual(ctx.exception.code, "AGENT_BIN_UNSAFE")
+            if os.name != "nt":
+                bad = root / "world_write"
+                bad.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                os.chmod(bad, 0o777)
+                with self.assertRaises(ts.TeamError) as ctx:
+                    srun.resolve_agent_bin("codex", str(bad))
+                self.assertEqual(ctx.exception.code, "AGENT_BIN_UNSAFE")
 
     def test_guard_lifeline_kills_child_on_parent_sigkill(self) -> None:
         with tempfile.TemporaryDirectory(prefix="swarm-guard-") as tmp:
@@ -273,7 +281,11 @@ class TestTeamRunnerE2E(unittest.TestCase):
             }}}) + "\n",
             mode=0o600,
         )
-        self.env_run = {"HOME": str(self.fake_home), "SWARM_IT_HOME": str(self.xdg), "SWARM_IT_FAST_RETRY": "1"}
+        self.env_run: dict[str, str | None] = {
+            "HOME": str(self.fake_home), "USERPROFILE": str(self.fake_home),
+            "HOMEDRIVE": None, "HOMEPATH": None,
+            "SWARM_IT_HOME": str(self.xdg), "SWARM_IT_FAST_RETRY": "1",
+        }
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -291,6 +303,10 @@ class TestTeamRunnerE2E(unittest.TestCase):
         p = self.root / name
         p.write_text("#!" + sys.executable + "\n" + textwrap.dedent(body), encoding="utf-8")
         os.chmod(p, 0o755)
+        if os.name == "nt":
+            wrap = p.with_suffix(".cmd")
+            wrap.write_text(f'@echo off\r\n"{sys.executable}" -B "{p}" %*\r\n', encoding="utf-8")
+            return wrap
         return p
 
     def _submit_task(self, tid: str = "run-1", profile: str = "unit", scope: str = "app-core:src/") -> None:
@@ -466,11 +482,16 @@ class TestTeamRunnerE2E(unittest.TestCase):
                 print(json.dumps({{"swarm_status": "done"}}))
             """)
             self._submit_task(tid, profile=("unit" if ag == "gemini" else ""), scope=sc)
+            env_sub = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+            for ek, ev in self.env_run.items():
+                if ev is None:
+                    env_sub.pop(ek, None)
+                else:
+                    env_sub[ek] = ev
             proc = subprocess.run(
                 [sys.executable, "-B", str(RUNNER_SCRIPT), "run", "--agent", ag, "--task-id", tid,
                  "--agent-bin", str(m_cwd_i), "--team-repo", str(self.clone_b), "--now", self.now, *extra],
-                cwd=str(caller_cwd), capture_output=True, text=True,
-                env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", **self.env_run), check=False,
+                cwd=str(caller_cwd), capture_output=True, text=True, env=env_sub, check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             expected_wt = (self.xdg / "cache" / "worktrees" / f"{tid}-e1").resolve()

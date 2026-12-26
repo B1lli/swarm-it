@@ -541,6 +541,26 @@ class TestFillersPaceReport(unittest.TestCase):
             self.assertEqual(prof["sample_count"], 3)
 
 
+    def test_windows_compat_missing_loadavg_and_py_remote_cli(self) -> None:
+        from swarm_it_lib import probes_2d as p2d
+
+        with mock.patch.object(os, "getloadavg", None, create=True):
+            self.assertEqual(p2d.safe_getloadavg(), (0.0, 0.0, 0.0))
+            cap = si.probe_machine_capacity()
+            doc = p2d.run_doctor()
+        self.assertEqual(cap["schema_version"], "swarm-it.capacity.v1")
+        self.assertEqual(doc["schema_version"], "swarm-it.doctor.v1")
+
+        with tempfile.TemporaryDirectory() as td:
+            stub = pathlib.Path(td) / "remote_stub.py"
+            stub.write_text("import json; print(json.dumps({'machines': []}))\n", encoding="utf-8")
+            # Intentionally non-executable to confirm .py runs via sys.executable -B
+            os.chmod(stub, 0o644)
+            pools, warns = si.probe_remote_queue_quota(str(stub))
+            self.assertEqual(pools, [])
+            self.assertEqual(warns, [])
+
+
 class TestCLISmoke(unittest.TestCase):
     def test_help_lists_all_eight_subcommands(self) -> None:
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")

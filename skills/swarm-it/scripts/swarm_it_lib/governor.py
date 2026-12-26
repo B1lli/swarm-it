@@ -138,8 +138,16 @@ def writes_collide(a: str, b: str) -> bool:
 
 
 def _read_report_safe(rep_file: pathlib.Path) -> Dict[str, Any]:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags = (
+        os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    )
     try:
+        if os.path.islink(rep_file) or (
+            os.name == "nt" and os.path.lexists(rep_file)
+            and (getattr(os.lstat(rep_file), "st_file_attributes", 0) & 0x400)
+        ):
+            raise GovError(EXIT_BAD_INPUT, "symlinked report.json")
         fd = os.open(str(rep_file), flags)
         try:
             raw = os.read(fd, MAX_REPORT_BYTES + 1)

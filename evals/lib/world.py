@@ -38,7 +38,7 @@ MAX_ATTEMPTS = 3
 # kept aligned with tests/test_budget.py.
 _PY39_STDLIB = frozenset(
     {
-        "__future__", "argparse", "collections", "contextlib", "datetime",
+        "__future__", "argparse", "collections", "contextlib", "ctypes", "datetime",
         "fcntl", "glob", "hashlib", "json", "math", "msvcrt", "os",
         "pathlib", "platform", "re", "secrets", "shutil", "subprocess",
         "sys", "tempfile", "threading", "time", "typing", "unicodedata",

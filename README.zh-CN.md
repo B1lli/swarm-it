@@ -6,6 +6,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB.svg)](https://www.python.org/)
 [![Dependencies: Zero](https://img.shields.io/badge/dependencies-zero%20stdlib%20only-brightgreen.svg)]()
+[![macOS: verified](https://img.shields.io/badge/macOS-verified-brightgreen.svg)]()
+[![Windows / WSL: beta](https://img.shields.io/badge/Windows%20%2F%20WSL-beta-yellow.svg)]()
 
 [![swarm-it — 额度快清零？赶紧 Swarm it](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/github_social_preview.png)](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4)
 
@@ -13,7 +15,7 @@
 
 **免费开源 (MIT) · 纯 Python 3.9+ 标准库 · 零第三方依赖**
 
-`B1lli/swarm-it` 是纯 Python 3.9+ 标准库编写的 Agent Skill 与 CLI 工具（无需 Docker、无需 Node 运行时、无需启动 MCP 服务）。
+`B1lli/swarm-it` 是纯 Python 3.9+ 标准库编写的 Agent Skill 与 CLI 工具（无需 Docker、无需 Node 运行时、无需启动 MCP 服务）。平台支持状态：**macOS 已实测可用**，Linux 持续跑 CI，**Windows 与 WSL 处于 Beta 阶段**。
 
 **赶死线时跑得更快，额度快清零时不白白浪费。**
 

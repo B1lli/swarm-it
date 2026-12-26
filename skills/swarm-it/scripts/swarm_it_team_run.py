@@ -36,7 +36,9 @@ from swarm_it_lib import team_store as _ts  # noqa: E402
 TEAM_SCRIPT = pathlib.Path(__file__).resolve().parent / "swarm_it_team.py"
 CORE_SCRIPT = pathlib.Path(__file__).resolve().parent / "swarm_it.py"
 SAFE_ENV_KEYS = (
-    "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "SHELL",
+    "PATH", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USER", "LOGNAME",
+    "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC", "PATHEXT",
+    "APPDATA", "LOCALAPPDATA", "SHELL",
     "XDG_CONFIG_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
     "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
 )
@@ -160,11 +162,16 @@ def build_agent_cmd(
 
 def build_agent_env(agent: str, bin_dir: str, agent_home: Optional[str] = None) -> Dict[str, str]:
     env = {k: os.environ[k] for k in SAFE_ENV_KEYS if k in os.environ}
-    env["PATH"] = f"{bin_dir}:{env.get('PATH', '/usr/bin:/bin')}"
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', os.defpath)}"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     if agent_home:
-        key = "CODEX_HOME" if agent == "codex" else ("CLAUDE_CONFIG_DIR" if agent == "claude" else "HOME")
-        env[key] = str(pathlib.Path(agent_home).expanduser().resolve())
+        env.update(
+            {"CODEX_HOME": str(pathlib.Path(agent_home).expanduser().resolve())} if agent == "codex" else (
+                {"CLAUDE_CONFIG_DIR": str(pathlib.Path(agent_home).expanduser().resolve())} if agent == "claude"
+                else {"HOME": str(pathlib.Path(agent_home).expanduser().resolve()),
+                      "USERPROFILE": str(pathlib.Path(agent_home).expanduser().resolve())}
+            )
+        )
     return env
 
 

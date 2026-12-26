@@ -263,34 +263,25 @@ class TestSwarmGovernor(unittest.TestCase):
             with self.assertRaises(gov.GovError):
                 gov.gov_apply(rd, f2, [{"type": "dispatch", "task": "t2"}], now_ts=1017)
 
+    def _symlink_or_skip(self, link: pathlib.Path, target: pathlib.Path) -> None:
+        try:
+            link.symlink_to(target)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("symlink creation requires elevated privilege on Windows")
+            raise
+
     def test_p0_6_collisions_symlink_secrets_and_handoff_cap(self) -> None:
         self.assertTrue(gov.writes_collide("repo1:src/a", "src/a"))
         self.assertTrue(gov.writes_collide("src/a", "src/x/../a"))
         self.assertTrue(gov.writes_collide("src/**", "src/a.py"))
 
         with tempfile.TemporaryDirectory() as td:
-            # Dangling symlink rejected by gov_init
-            dang = pathlib.Path(td) / "dangling"
-            dang.symlink_to(pathlib.Path(td) / "nowhere")
-            with self.assertRaises(gov.GovError) as dg:
-                gov.gov_init(str(dang), {"goal": "x"})
-            self.assertEqual(dg.exception.code, gov.EXIT_GUARD)
-
             rd = str(pathlib.Path(td) / "run_p06")
             f1 = gov.gov_init(rd, {"goal": "P0-6 checks"}, now_ts=1000)["fence"]
             gov.gov_apply(rd, f1, [{"type": "task", "id": "t1", "writes": ["a.py"]}], now_ts=1001)
             did = gov.gov_apply(rd, f1, [{"type": "dispatch", "task": "t1"}], now_ts=1002)["results"][0]["dispatch_id"]
             gov.gov_apply(rd, f1, [{"type": "ack", "dispatch_id": did, "result": "unknown"}], now_ts=1003)
-
-            # Symlinked report.json rejected cleanly
-            att_dir = pathlib.Path(rd) / "attempts" / did
-            att_dir.mkdir(parents=True)
-            real_big = pathlib.Path(td) / "huge.json"
-            real_big.write_text("9" * 10000, encoding="utf-8")
-            (att_dir / "report.json").symlink_to(real_big)
-            with self.assertRaises(gov.GovError) as sym_ctx:
-                gov.gov_apply(rd, f1, [{"type": "reconcile", "dispatch_id": did}], now_ts=1004)
-            self.assertEqual(sym_ctx.exception.code, gov.EXIT_BAD_INPUT)
 
             # Secret tokens rejected by _validate_report (assembled to keep repo clean)
             for tok in ("gh" + "p_" + "a" * 20, "s" + "k-" + "b" * 24):
@@ -309,6 +300,23 @@ class TestSwarmGovernor(unittest.TestCase):
             }
             self.assertLessEqual(len(gov.render_handoff_md(st_big).encode("utf-8")), gov.MAX_HANDOFF_BYTES)
 
+            # Dangling symlink rejected by gov_init
+            dang = pathlib.Path(td) / "dangling"
+            self._symlink_or_skip(dang, pathlib.Path(td) / "nowhere")
+            with self.assertRaises(gov.GovError) as dg:
+                gov.gov_init(str(dang), {"goal": "x"})
+            self.assertEqual(dg.exception.code, gov.EXIT_GUARD)
+
+            # Symlinked report.json rejected cleanly
+            att_dir = pathlib.Path(rd) / "attempts" / did
+            att_dir.mkdir(parents=True)
+            real_big = pathlib.Path(td) / "huge.json"
+            real_big.write_text("9" * 10000, encoding="utf-8")
+            self._symlink_or_skip(att_dir / "report.json", real_big)
+            with self.assertRaises(gov.GovError) as sym_ctx:
+                gov.gov_apply(rd, f1, [{"type": "reconcile", "dispatch_id": did}], now_ts=1004)
+            self.assertEqual(sym_ctx.exception.code, gov.EXIT_BAD_INPUT)
+
     def test_r2_p0_6_parent_symlink_extra_secret_and_glob_root(self) -> None:
         self.assertTrue(gov.writes_collide("src/foo*.py", "src/foobar.py"))
         self.assertTrue(gov.writes_collide(".", "src/a.py"))
@@ -321,17 +329,6 @@ class TestSwarmGovernor(unittest.TestCase):
             gov.gov_apply(rd, f1, [{"type": "task", "id": "t1", "writes": ["a.py"]}], now_ts=1001)
             did = gov.gov_apply(rd, f1, [{"type": "dispatch", "task": "t1"}], now_ts=1002)["results"][0]["dispatch_id"]
             gov.gov_apply(rd, f1, [{"type": "ack", "dispatch_id": did, "result": "unknown"}], now_ts=1003)
-
-            # P0-6a: symlinked attempts/<did> parent directory rejected
-            ext = pathlib.Path(td) / "ext"
-            ext.mkdir()
-            (ext / "report.json").write_text(json.dumps({
-                "schema": gov.REPORT_SCHEMA, "dispatch_id": did, "outcome": "done", "summary": "forged",
-            }), encoding="utf-8")
-            (pathlib.Path(rd) / "attempts" / did).symlink_to(ext)
-            with self.assertRaises(gov.GovError) as sym_p:
-                gov.gov_apply(rd, f1, [{"type": "reconcile", "dispatch_id": did}], now_ts=1004)
-            self.assertEqual(sym_p.exception.code, gov.EXIT_BAD_INPUT)
 
             # P0-6b: extra field & secret inside allowed field rejected
             secret_tok = "gh" + "p_" + "Z" * 20
@@ -350,6 +347,17 @@ class TestSwarmGovernor(unittest.TestCase):
                     "schema": gov.REPORT_SCHEMA, "dispatch_id": did, "outcome": "done",
                     "summary": "ok", "files": [secret_tok],
                 }, did)
+
+            # P0-6a: symlinked attempts/<did> parent directory rejected
+            ext = pathlib.Path(td) / "ext"
+            ext.mkdir()
+            (ext / "report.json").write_text(json.dumps({
+                "schema": gov.REPORT_SCHEMA, "dispatch_id": did, "outcome": "done", "summary": "forged",
+            }), encoding="utf-8")
+            self._symlink_or_skip(pathlib.Path(rd) / "attempts" / did, ext)
+            with self.assertRaises(gov.GovError) as sym_p:
+                gov.gov_apply(rd, f1, [{"type": "reconcile", "dispatch_id": did}], now_ts=1004)
+            self.assertEqual(sym_p.exception.code, gov.EXIT_BAD_INPUT)
 
     def test_governor_cli_end_to_end(self) -> None:
         import subprocess

@@ -174,15 +174,15 @@ def run_verify_scope(
     try:
         diff_names = subprocess.run(
             [*gbase, "diff", "--name-only", "--no-renames", "-z", base_ref, "--"],
-            capture_output=True, text=True, timeout=5.0, env=env, check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5.0, env=env, check=False,
         )
         untracked = subprocess.run(
             [*gbase, "ls-files", "--others", "--exclude-standard", "-z"],
-            capture_output=True, text=True, timeout=5.0, env=env, check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5.0, env=env, check=False,
         )
         numstat = subprocess.run(
             [*gbase, "diff", "--numstat", "--no-renames", "-z", base_ref, "--"],
-            capture_output=True, text=True, timeout=5.0, env=env, check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5.0, env=env, check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         return _fail_scope("git_diff_failed", base_ref)

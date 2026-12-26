@@ -468,6 +468,46 @@ def _dir_writable(path: pathlib.Path) -> bool:
         return False
 
 
+def safe_getloadavg() -> Tuple[float, float, float]:
+    """Cross-platform loadavg wrapper; returns (0.0, 0.0, 0.0) when unavailable (e.g. Windows)."""
+    fn = getattr(os, "getloadavg", None)
+    if fn is None:
+        return (0.0, 0.0, 0.0)
+    try:
+        vals = fn()
+        return (float(vals[0]), float(vals[1]), float(vals[2]))
+    except OSError:
+        return (0.0, 0.0, 0.0)
+
+
+def probe_windows_ram_gb() -> Tuple[float, float]:
+    """Return (total_ram_gb, avail_ram_gb) via Win32 GlobalMemoryStatusEx, or safe fallback."""
+    try:
+        import ctypes
+
+        class _MemStatus(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_uint32),
+                ("dwMemoryLoad", ctypes.c_uint32),
+                ("ullTotalPhys", ctypes.c_uint64),
+                ("ullAvailPhys", ctypes.c_uint64),
+                ("ullTotalPageFile", ctypes.c_uint64),
+                ("ullAvailPageFile", ctypes.c_uint64),
+                ("ullTotalVirtual", ctypes.c_uint64),
+                ("ullAvailVirtual", ctypes.c_uint64),
+                ("ullAvailExtendedVirtual", ctypes.c_uint64),
+            ]
+
+        ms = _MemStatus()
+        ms.dwLength = ctypes.sizeof(_MemStatus)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):  # type: ignore[attr-defined]
+            gib = 1024.0 ** 3
+            return (round(ms.ullTotalPhys / gib, 2), round(ms.ullAvailPhys / gib, 2))
+    except (OSError, AttributeError, ValueError):
+        pass
+    return (16.0, 8.0)
+
+
 def run_doctor(capacity_data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """<300ms one-shot environment, CLI, permission, sleep-inhibitor, and 2D headroom check."""
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -489,16 +529,14 @@ def run_doctor(capacity_data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]
     if capacity_data is None:
         vols = probe_volumes()
         io_val, io_mode = probe_linux_io_stress()
-        try:
-            l1, l5, _ = os.getloadavg()
-        except OSError:
-            l1, l5 = (0.0, 0.0)
+        l1, l5, _ = safe_getloadavg()
+        tot_ram, avail_ram = probe_windows_ram_gb() if platform.system().lower() == "windows" else (16.0, 8.0)
         cap_2d = evaluate_2d_capacity(
             cpu_cores=os.cpu_count() or 4,
             load_1m=l1,
             load_5m=l5,
-            total_ram_gb=16.0,
-            avail_ram_gb=8.0,
+            total_ram_gb=tot_ram,
+            avail_ram_gb=avail_ram,
             blocked_ewma=probe_linux_procs_blocked(),
             volumes=vols,
             io_stress=io_val,

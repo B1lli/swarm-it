@@ -1133,8 +1133,8 @@ def run_profile(
     idle_gap_sec: float = DEFAULT_IDLE_GAP_SEC,
     now_ts: Optional[float] = None,
     antigravity_glob: str = "~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl",
-    claude_glob: str = "~/.claude/projects/*/*.jsonl",
-    codex_glob: str = "~/.codex/sessions/**/*.jsonl",
+    claude_glob: Optional[str] = None,
+    codex_glob: Optional[str] = None,
 ) -> Dict[str, Any]:
     now = now_ts if now_ts is not None else dt.datetime.now(dt.timezone.utc).timestamp()
     cutoff = (now - recent_days * 86400.0) if (recent_days is not None and recent_days > 0) else None
@@ -1152,7 +1152,10 @@ def run_profile(
                 records.append(rec)
 
     if "claude" in src_set:
-        files = _collect_recent_files(claude_glob, cutoff, max_files_per_source)
+        files = _collect_recent_files(
+            claude_glob or os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude", "projects/*/*.jsonl"),
+            cutoff, max_files_per_source,
+        )
         scanned_counts["claude"] = len(files)
         for fp in files:
             rec = _parse_claude_file(fp, idle_gap_sec)
@@ -1160,7 +1163,10 @@ def run_profile(
                 records.append(rec)
 
     if "codex" in src_set:
-        files = _collect_recent_files(codex_glob, cutoff, max_files_per_source)
+        files = _collect_recent_files(
+            codex_glob or os.path.join(os.environ.get("CODEX_HOME") or "~/.codex", "sessions/**/*.jsonl"),
+            cutoff, max_files_per_source,
+        )
         scanned_counts["codex"] = len(files)
         for fp in files:
             rec = _parse_codex_file(fp, idle_gap_sec)
@@ -1512,9 +1518,12 @@ def probe_remote_queue_quota(mb_cli: str, timeout_sec: float = 10.0) -> Tuple[Li
 
 
 def probe_local_codex_quota(
-    codex_glob: str = "~/.codex/sessions/**/*.jsonl", max_files: int = 15
+    codex_glob: Optional[str] = None, max_files: int = 15
 ) -> List[Dict[str, Any]]:
-    files = _collect_recent_files(codex_glob, None, max_files)
+    files = _collect_recent_files(
+        codex_glob or os.path.join(os.environ.get("CODEX_HOME") or "~/.codex", "sessions/**/*.jsonl"),
+        None, max_files,
+    )
     latest_ts = -1.0
     latest_rl: Optional[Dict[str, Any]] = None
     for fp in files:
@@ -1578,9 +1587,12 @@ def probe_local_codex_quota(
 
 
 def probe_local_claude_quota(
-    claude_glob: str = "~/.claude/projects/*/*.jsonl", max_files: int = 15
+    claude_glob: Optional[str] = None, max_files: int = 15
 ) -> List[Dict[str, Any]]:
-    files = _collect_recent_files(claude_glob, None, max_files)
+    files = _collect_recent_files(
+        claude_glob or os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude", "projects/*/*.jsonl"),
+        None, max_files,
+    )
     latest_ts = -1.0
     latest_evt: Optional[Dict[str, Any]] = None
     for fp in files:
@@ -1669,8 +1681,8 @@ def run_census(
     reserve_pct: float = DEFAULT_RESERVE_PCT,
     reserve_hint_pct: float = DEFAULT_RESERVE_HINT_PCT,
     now_ts: Optional[float] = None,
-    codex_glob: str = "~/.codex/sessions/**/*.jsonl",
-    claude_glob: str = "~/.claude/projects/*/*.jsonl",
+    codex_glob: Optional[str] = None,
+    claude_glob: Optional[str] = None,
 ) -> Dict[str, Any]:
     now = now_ts if now_ts is not None else dt.datetime.now(dt.timezone.utc).timestamp()
     warnings: List[str] = []

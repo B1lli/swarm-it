@@ -377,7 +377,26 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         self.assertEqual(rc_dep, 3)
         self.assertIn("DEP_NOT_VERIFIED", err_dep)
 
-        # Dev B takes core-auth-impl temporarily (or Dev C), completes valid commit, Dev A verifies PASS
+        # Configure local 0600 verify_profiles.json on clone_a for sample_team_tasks.json V2 fields
+        gd_a = sit._resolve_git_dir(self.clone_a)
+        prof_p = sit._local_dir(gd_a) / "verify_profiles.json"
+        sit._io.atomic_write_text_durable(
+            str(prof_p),
+            json.dumps({
+                "schema": 1,
+                "profiles": {
+                    "unit": {
+                        "argv": ["{python}", "-B", "-c", "import os; assert os.path.isdir('.')"],
+                        "timeout_sec": 30,
+                        "repos": ["app-core"],
+                        "gate_paths": [],
+                    }
+                },
+            }) + "\n",
+            mode=0o600,
+        )
+
+        # Dev B takes core-auth-impl temporarily, completes valid commit, Dev A reviews & verifies V2
         rc, out, err = _team_cli(
             "claim", "--team-repo", str(self.clone_b), "--task-id", "core-auth-impl", "--now", self.now
         )
@@ -393,9 +412,22 @@ class TestTeamFederationGitE2E(unittest.TestCase):
             "--commit", commit1, "--used-pct", "4", "--repo-dir", str(core_repo), "--now", self.now,
         )
         self.assertEqual(rc, 0, err)
-        rc, v_out, v_err = _team_cli(
+        # Omitting --verdict on V2 task with acceptance/verify_profile fails closed
+        rc_ex, _, err_ex = _team_cli(
             "verify", "--team-repo", str(self.clone_a), "--task-id", "core-auth-impl",
             "--repo-dir", str(core_repo), "--now", self.now,
+        )
+        self.assertEqual(rc_ex, 2)
+        self.assertIn("EXPLICIT_VERDICT_REQUIRED", err_ex)
+        rc_rv, out_rv, err_rv = _team_cli(
+            "review", "--team-repo", str(self.clone_a), "--task-id", "core-auth-impl",
+            "--repo-dir", str(core_repo), "--run-local-tests", "--now", self.now,
+        )
+        self.assertEqual(rc_rv, 0, err_rv)
+        self.assertEqual(json.loads(out_rv)["checks"]["a1"], "pass")
+        rc, v_out, v_err = _team_cli(
+            "verify", "--team-repo", str(self.clone_a), "--task-id", "core-auth-impl",
+            "--repo-dir", str(core_repo), "--verdict", "pass", "--attest", "a2", "--now", self.now,
         )
         self.assertEqual(rc, 0, v_err)
         self.assertEqual(json.loads(v_out)["verdict"]["verdict"], "PASS")
@@ -416,9 +448,14 @@ class TestTeamFederationGitE2E(unittest.TestCase):
             "--commit", commit_d, "--used-pct", "2", "--repo-dir", str(docs_repo), "--now", self.now,
         )
         self.assertEqual(rc, 0, err)
+        rc_rv2, _, err_rv2 = _team_cli(
+            "review", "--team-repo", str(self.clone_a), "--task-id", "docs-auth-review",
+            "--repo-dir", str(docs_repo), "--now", self.now,
+        )
+        self.assertEqual(rc_rv2, 0, err_rv2)
         rc_vd, out_vd, err_vd = _team_cli(
             "verify", "--team-repo", str(self.clone_a), "--task-id", "docs-auth-review",
-            "--repo-dir", str(docs_repo), "--now", self.now,
+            "--repo-dir", str(docs_repo), "--verdict", "pass", "--attest", "a1", "--now", self.now,
         )
         self.assertEqual(rc_vd, 0, err_vd)
         self.assertEqual(json.loads(out_vd)["verdict"]["verdict"], "PASS")
@@ -1135,6 +1172,367 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         self.assertFalse(m_off["online"])
         self.assertTrue(m_off["dispatch_gate"]["blocked"])
         self.assertEqual(m_off["dispatch_gate"]["reason"], "stale_cache")
+
+    def test_p05_p1_alignment_review_rework_and_caps(self) -> None:
+        # P0.5-6: '.' and './' normalize to repo root
+        self.assertEqual(sit._parse_scope(".", "app-core"), ("app-core", ""))
+        self.assertEqual(sit._parse_scope("./", "app-core"), ("app-core", ""))
+        # P0.5-8: CODEX_HOME and CLAUDE_CONFIG_DIR respected by swarm_it.py census
+        alt_codex = self.root / "alt-codex"
+        alt_claude = self.root / "alt-claude"
+        (alt_codex / "sessions" / "2026").mkdir(parents=True)
+        (alt_codex / "sessions" / "2026" / "r.jsonl").write_text(
+            json.dumps({"timestamp": self.now, "payload": {"type": "token_count", "rate_limits": {
+                "primary": {"used_percent": 33.0, "resets_at": self.future_reset, "window_minutes": 300}
+            }}}) + "\n", encoding="utf-8")
+        (alt_claude / "projects" / "p").mkdir(parents=True)
+        (alt_claude / "projects" / "p" / "s.jsonl").write_text(
+            json.dumps({"type": "rate_limit_event", "timestamp": self.now, "rate_limit_info": {
+                "status": "ok", "utilization": 0.25, "resetsAt": self.future_reset
+            }}) + "\n", encoding="utf-8")
+        old_c, old_l = os.environ.get("CODEX_HOME"), os.environ.get("CLAUDE_CONFIG_DIR")
+        os.environ["CODEX_HOME"], os.environ["CLAUDE_CONFIG_DIR"] = str(alt_codex), str(alt_claude)
+        try:
+            cen = si.run_census(skip_remote=True, now_ts=sit._parse_ts(self.now))
+        finally:
+            if old_c is None:
+                os.environ.pop("CODEX_HOME", None)
+            else:
+                os.environ["CODEX_HOME"] = old_c
+            if old_l is None:
+                os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            else:
+                os.environ["CLAUDE_CONFIG_DIR"] = old_l
+        by_id = {p["id"]: p for p in cen["pools"]}
+        self.assertAlmostEqual(by_id["local-codex-primary"]["remaining_pct"], 67.0, places=1)
+        self.assertAlmostEqual(by_id["local-claude"]["remaining_pct"], 75.0, places=1)
+
+        # P0.5-3 & P0.5-7: heartbeat ref ignored by sync_meta; status --sync doesn't suppress polled_at
+        gd_a = sit._resolve_git_dir(self.clone_a)
+        from swarm_it_lib import team_store as ts
+        ts._record_sync_meta(gd_a, ts.HEARTBEAT_REF, "a" * 40, polled=True)
+        self.assertFalse(sit._sync_meta_path(gd_a).exists())
+        ts._record_sync_meta(gd_a, "refs/heads/main", "b" * 40, polled=False)
+        self.assertIsNone(ts._sync_age_sec(gd_a, "refs/heads/main", polled=True))
+
+        # Advertise dev-b and dev-c (V2 writes caps proto=2)
+        self.assertEqual(self._adv(self.clone_b, "dev-b", 90, 10, 50)[0], 0)
+        self.assertEqual(self._adv(self.clone_c, "dev-c", 80, 10, 50)[0], 0)
+
+        # P1: verify_cmd permanently rejected & PACK_TOO_LARGE enforced
+        work = self.root / "p1-repo"
+        base_sha = _init_work_repo(work, {"docs/brief.md": "Fix scope edge case.\n", "src/app.py": "v = 0\n"})
+        _git_run(work, "update-ref", "refs/remotes/origin/main", base_sha)
+        bad_cmd_f = self.root / "bad_cmd.json"
+        bad_cmd_f.write_text(json.dumps({"tasks": [{
+            "id": "evil", "repo": "app-core", "verify_cmd": "echo pwn"
+        }]}), encoding="utf-8")
+        rc_vc, _, err_vc = _team_cli("submit", "--team-repo", str(self.clone_a), "--tasks", str(bad_cmd_f))
+        self.assertEqual(rc_vc, 2)
+        self.assertIn("UNKNOWN_KEY", err_vc)
+        big_f = self.root / "big.json"
+        big_f.write_text(json.dumps({"tasks": [{
+            "id": "big", "repo": "app-core",
+            "goal": "g" * 500, "acceptance": [{"id": f"a{i}", "text": "x" * 390} for i in range(12)],
+        }]}), encoding="utf-8")
+        # 12*400 + 550 CJK chars + non_goals pushes ensure_ascii > 32 KiB
+        big_f.write_text(json.dumps({"tasks": [{
+            "id": "big", "repo": "app-core", "goal": "\u4e2d" * 550,
+            "acceptance": [{"id": f"a{i}", "text": "\u4e2d" * 400} for i in range(12)],
+            "non_goals": ["\u4e2d" * 240 for _ in range(4)],
+        }]}), encoding="utf-8")
+        rc_big, _, err_big = _team_cli("submit", "--team-repo", str(self.clone_a), "--tasks", str(big_f))
+        self.assertEqual(rc_big, 2)
+        self.assertIn("PACK_TOO_LARGE", err_big)
+
+        # Submit V2 task with locked base_oid + brief SHA-256 + acceptance + verify_profile + reviewer dev-c
+        rc_s, _, err_s = _team_cli(
+            "submit", "--team-repo", str(self.clone_a), "--task-id", "align-1", "--repo", "app-core",
+            "--repo-dir", str(work), "--base-ref", "main", "--write-scope", "app-core:src/",
+            "--brief-path", "docs/brief.md", "--goal", "Fix scope matcher for root dot.",
+            "--acceptance", "a1:Probe passes:probe", "--acceptance", "a2:Clean readable code",
+            "--non-goal", "Do not touch infra", "--verify-profile", "probe",
+            "--reviewer", "dev-c", "--budget-pct", "5", "--now", self.now,
+        )
+        self.assertEqual(rc_s, 0, err_s)
+
+        # P0.5-1: claiming with mismatched base_oid fails closed
+        other_sha = _commit_files(work, "side", {"other.txt": "side\n"})
+        _git_run(work, "checkout", "main")
+        rc_bm, _, err_bm = _team_cli(
+            "claim", "--team-repo", str(self.clone_b), "--task-id", "align-1",
+            "--base-oid", other_sha, "--now", self.now,
+        )
+        self.assertEqual(rc_bm, 3)
+        self.assertIn("BASE_OID_MISMATCH", err_bm)
+
+        # Claim returns packet; P0.5-2: renewal preserves base_oid
+        rc_cl, out_cl, err_cl = _team_cli(
+            "claim", "--team-repo", str(self.clone_b), "--task-id", "align-1",
+            "--repo-dir", str(work), "--now", self.now,
+        )
+        self.assertEqual(rc_cl, 0, err_cl)
+        cl_d = json.loads(out_cl)
+        self.assertTrue(cl_d["packet"]["ready"])
+        self.assertEqual(cl_d["packet"]["work"]["base_oid"], base_sha)
+        self.assertTrue(cl_d["packet"]["brief"]["sha256_ok"])
+        rc_rn, out_rn, err_rn = _team_cli(
+            "claim", "--team-repo", str(self.clone_b), "--task-id", "align-1", "--now", self.now,
+        )
+        self.assertEqual(rc_rn, 0, err_rn)
+        self.assertEqual(json.loads(out_rn)["status"], "renewed")
+        self.assertEqual(json.loads(out_rn)["claim"]["base_oid"], base_sha)
+
+        # Complete epoch 1 with code that FAILS probe check
+        c1 = cl_d["claim"]
+        sha1 = _commit_files(work, c1["branch"], {"src/app.py": "v = 1\n"})
+        self.assertEqual(_team_cli(
+            "complete", "--team-repo", str(self.clone_b), "--task-id", "align-1",
+            "--commit", sha1, "--used-pct", "2", "--repo-dir", str(work), "--now", self.now,
+        )[0], 0)
+
+        # Insecure verify_profiles.json (0644) rejected
+        prof_p = sit._local_dir(gd_a) / "verify_profiles.json"
+        probe_script = (
+            "import pathlib, sys; sys.exit(0 if 'v = 2' in pathlib.Path('src/app.py').read_text() else 1)"
+        )
+        prof_doc = json.dumps({"schema": 1, "profiles": {"probe": {
+            "argv": ["{python}", "-B", "-c", probe_script],
+            "timeout_sec": 30, "repos": ["app-core"], "gate_paths": ["src/gate.py"],
+        }}}) + "\n"
+        sit._io.atomic_write_text_durable(str(prof_p), prof_doc, mode=0o644)
+        rc_iu, _, err_iu = _team_cli(
+            "review", "--team-repo", str(self.clone_a), "--task-id", "align-1",
+            "--repo-dir", str(work), "--now", self.now,
+        )
+        self.assertEqual(rc_iu, 3)
+        self.assertIn("PROFILE_STORE_UNSAFE", err_iu)
+        os.chmod(prof_p, 0o600)
+
+        # review shows check a1 == fail; --attest a1 CANNOT override fail
+        rc_r1, out_r1, err_r1 = _team_cli(
+            "review", "--team-repo", str(self.clone_a), "--task-id", "align-1",
+            "--repo-dir", str(work), "--now", self.now,
+        )
+        self.assertEqual(rc_r1, 0, err_r1)
+        self.assertEqual(json.loads(out_r1)["checks"]["a1"], "fail")
+        rc_att, _, err_att = _team_cli(
+            "verify", "--team-repo", str(self.clone_a), "--task-id", "align-1",
+            "--repo-dir", str(work), "--verdict", "pass", "--attest", "a1", "--attest", "a2", "--now", self.now,
+        )
+        self.assertEqual(rc_att, 3)
+        self.assertIn("PROFILE_FAILED", err_att)
+
+        # request_changes requires --reason; non-submitter/non-reviewer unauthorized
+        rc_nr, _, err_nr = _team_cli(
+            "verify", "--team-repo", str(self.clone_a), "--task-id", "align-1",
+            "--repo-dir", str(work), "--verdict", "request_changes", "--now", self.now,
+        )
+        self.assertEqual(rc_nr, 2)
+        self.assertIn("REASON_REQUIRED", err_nr)
+        rc_rc, out_rc, err_rc = _team_cli(
+            "verify", "--team-repo", str(self.clone_a), "--task-id", "align-1",
+            "--repo-dir", str(work), "--verdict", "request_changes",
+            "--reason", "a1 check failed: need v = 2", "--now", self.now,
+        )
+        self.assertEqual(rc_rc, 0, err_rc)
+        self.assertEqual(json.loads(out_rc)["verdict"]["verdict"], "REQUEST_CHANGES")
+
+        # Epoch 2 rework inherits prev_commit_oid == sha1 while keeping base_oid == base_sha
+        rc_c2, out_c2, err_c2 = _team_cli(
+            "claim", "--team-repo", str(self.clone_b), "--task-id", "align-1",
+            "--repo-dir", str(work), "--now", self.now,
+        )
+        self.assertEqual(rc_c2, 0, err_c2)
+        d2 = json.loads(out_c2)
+        self.assertEqual(d2["claim"]["epoch"], 2)
+        self.assertEqual(d2["claim"]["prev_commit_oid"], sha1)
+        self.assertEqual(d2["claim"]["base_oid"], base_sha)
+        self.assertEqual(d2["packet"]["work"]["start_oid"], sha1)
+
+        # Fix v = 2 AND touch gate_paths file -> review demands --ack-diff BEFORE running probe
+        _git_run(work, "checkout", "-B", d2["claim"]["branch"], sha1)
+        (work / "src" / "app.py").write_text("v = 2\n", encoding="utf-8")
+        (work / "src" / "gate.py").write_text("g = 1\n", encoding="utf-8")
+        _git_run(work, "add", ".")
+        _git_run(work, "commit", "-m", "fix v2 and gate")
+        sha2 = _git_run(work, "rev-parse", "HEAD")
+        self.assertEqual(_team_cli(
+            "complete", "--team-repo", str(self.clone_b), "--task-id", "align-1",
+            "--commit", sha2, "--used-pct", "1", "--repo-dir", str(work), "--now", self.now,
+        )[0], 0)
+        rc_ack0, out_ack0, _ = _team_cli(
+            "review", "--team-repo", str(self.clone_a), "--task-id", "align-1",
+            "--repo-dir", str(work), "--now", self.now,
+        )
+        self.assertEqual(rc_ack0, 3)
+        self.assertEqual(json.loads(out_ack0)["error"], "DIFF_ACK_REQUIRED")
+        rc_ack1, out_ack1, err_ack1 = _team_cli(
+            "review", "--team-repo", str(self.clone_a), "--task-id", "align-1",
+            "--repo-dir", str(work), "--ack-diff", sha2, "--now", self.now,
+        )
+        self.assertEqual(rc_ack1, 0, err_ack1)
+        self.assertEqual(json.loads(out_ack1)["checks"]["a1"], "pass")
+        rc_vp, out_vp, err_vp = _team_cli(
+            "verify", "--team-repo", str(self.clone_a), "--task-id", "align-1",
+            "--repo-dir", str(work), "--verdict", "pass", "--attest", "a2", "--now", self.now,
+        )
+        self.assertEqual(rc_vp, 0, err_vp)
+        self.assertEqual(json.loads(out_vp)["verdict"]["verdict"], "PASS")
+        # PASS is immutable against request_changes
+        rc_im, _, err_im = _team_cli(
+            "verify", "--team-repo", str(self.clone_a), "--task-id", "align-1",
+            "--repo-dir", str(work), "--verdict", "request_changes", "--reason", "too late", "--now", self.now,
+        )
+        self.assertEqual(rc_im, 3)
+        self.assertIn("PASS_IMMUTABLE", err_im)
+
+        # P0.5-4: simulated active v1 member lacking caps/<id>.json blocks V2 submit
+        gd_b = sit._resolve_git_dir(self.clone_b)
+        tip_now = ts._fetch_tip(gd_b, "refs/heads/main")
+        v1_c = sit._build_commit(gd_b, tip_now, {"members/v1-node.json": sit._encode_json({
+            "schema": 1, "member_id": "v1-node", "epoch": 1, "opt_in": True, "status": "active",
+            "authorized_paid": False, "updated_at": self.now, "max_tasks": 5, "max_concurrent": 1,
+            "allowed_repos": ["app-core"], "allowed_branch_prefixes": ["team/"], "quotas": [],
+        })}, "add v1 peer")
+        self.assertTrue(sit._push_cas(gd_b, v1_c, tip_now, "refs/heads/main"))
+        rc_pg, _, err_pg = _team_cli(
+            "submit", "--team-repo", str(self.clone_a), "--task-id", "v2-gated", "--repo", "app-core",
+            "--goal", "blocked by v1 peer", "--now", self.now,
+        )
+        self.assertEqual(rc_pg, 3)
+        self.assertIn("PEER_UPGRADE_REQUIRED", err_pg)
+        self.assertIn("v1-node", err_pg)
+
+    def test_p3_heartbeats_and_async_qa_freeze(self) -> None:
+        from swarm_it_lib import team_store as ts
+        self.assertEqual(self._adv(self.clone_b, "dev-b", 90, 10, 50)[0], 0)
+        self.assertEqual(self._adv(self.clone_c, "dev-c", 80, 10, 50)[0], 0)
+        rc_st0, out_st0, err_st0 = _team_cli("status", "--team-repo", str(self.clone_a), "--sync", "--now", self.now)
+        self.assertEqual(rc_st0, 0, err_st0)
+        self.assertEqual(json.loads(out_st0)["heartbeats_note"], "missing")
+
+        self.assertEqual(_team_cli(
+            "submit", "--team-repo", str(self.clone_a), "--task-id", "qa-task", "--repo", "app-core",
+            "--write-scope", "app-core:src/", "--budget-pct", "5", "--now", self.now,
+        )[0], 0)
+        rc_cl, out_cl, err_cl = _team_cli(
+            "claim", "--team-repo", str(self.clone_b), "--task-id", "qa-task",
+            "--lease-sec", "120", "--now", self.now,
+        )
+        self.assertEqual(rc_cl, 0, err_cl)
+        cl = json.loads(out_cl)["claim"]
+        gd_b = sit._resolve_git_dir(self.clone_b)
+        gd_a = sit._resolve_git_dir(self.clone_a)
+        main_before = _git_run(self.remote, "rev-list", "--count", "refs/heads/main")
+        # Push valid heartbeat on separate branch, reject thread_id
+        self.assertFalse(ts.push_heartbeat(gd_b, {
+            "schema": 1, "task_id": "qa-task", "claim_id": cl["claim_id"], "epoch": 1, "member_id": "dev-b",
+            "phase": "coding", "seq": 1, "elapsed_sec": 5.0, "input_tokens": 100, "output_tokens": 20,
+            "last_step": "editing", "updated_at": self.now, "thread_id": "secret-tid",
+        }))
+        self.assertTrue(ts.push_heartbeat(gd_b, {
+            "schema": 1, "task_id": "qa-task", "claim_id": cl["claim_id"], "epoch": 1, "member_id": "dev-b",
+            "phase": "coding", "seq": 1, "elapsed_sec": 5.0, "input_tokens": 100, "output_tokens": 20,
+            "last_step": "edited 1 file", "updated_at": self.now,
+        }))
+        self.assertEqual(_git_run(self.remote, "rev-list", "--count", "refs/heads/main"), main_before)
+        st_hb = json.loads(_team_cli("status", "--team-repo", str(self.clone_a), "--sync", "--now", self.now)[1])
+        self.assertEqual(st_hb["heartbeats_note"], "ok")
+        self.assertFalse(st_hb["heartbeats"][0]["stale"])
+        # Push fake/mismatched heartbeat -> marked stale
+        self.assertTrue(ts.push_heartbeat(gd_b, {
+            "schema": 1, "task_id": "qa-task", "claim_id": "f" * 32, "epoch": 1, "member_id": "dev-b",
+            "phase": "done", "seq": 2, "elapsed_sec": 9.0, "input_tokens": 1, "output_tokens": 1,
+            "last_step": "spoof", "updated_at": self.now,
+        }))
+        st_sf = json.loads(_team_cli("status", "--team-repo", str(self.clone_a), "--sync", "--now", self.now)[1])
+        self.assertTrue(st_sf["heartbeats"][0]["stale"])
+
+        # Force-push orphan to team-heartbeats -> rewind note without breaking status
+        orphan_t = ts._git(
+            self.remote, ["hash-object", "-w", "-t", "tree", "--stdin"], input_bytes=b"", check=True
+        ).stdout.decode().strip()
+        orphan_c = ts._git(self.remote, ["commit-tree", orphan_t, "-m", "rewind"], check=True).stdout.decode().strip()
+        ts._git(self.remote, ["update-ref", ts.HEARTBEAT_REF, orphan_c], check=True)
+        st_rw = json.loads(_team_cli("status", "--team-repo", str(self.clone_a), "--sync", "--now", self.now)[1])
+        self.assertTrue(st_rw["ok"])
+        self.assertEqual(st_rw["heartbeats_note"], "rewind")
+
+        # block freezes lease for 24h keeping state=active
+        rc_bk, out_bk, err_bk = _team_cli(
+            "block", "--team-repo", str(self.clone_b), "--task-id", "qa-task",
+            "--question", "Use option A or B?", "--option", "A", "--option", "B",
+            "--used-pct", "1.5", "--now", self.now,
+        )
+        self.assertEqual(rc_bk, 0, err_bk)
+        self.assertEqual(json.loads(out_bk)["status"], "blocked")
+
+        # Past original lease + skew + 60s: dev-c STILL cannot steal
+        after_orig = (self.now_dt + dt.timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rc_st, _, err_st = _team_cli(
+            "claim", "--team-repo", str(self.clone_c), "--task-id", "qa-task", "--now", after_orig,
+        )
+        self.assertEqual(rc_st, 3)
+        self.assertIn("ALREADY_CLAIMED", err_st)
+        # Cannot complete or renew while awaiting answer
+        rc_cb, _, err_cb = _team_cli(
+            "complete", "--team-repo", str(self.clone_b), "--task-id", "qa-task",
+            "--commit", "a" * 40, "--now", after_orig,
+        )
+        self.assertEqual(rc_cb, 3)
+        self.assertIn("BLOCKED_AWAITING_ANSWER", err_cb)
+        # Unauthorized, self-answer, stale qa-seq, leak reply all blocked
+        self.assertEqual(_team_cli(
+            "answer", "--team-repo", str(self.clone_c), "--task-id", "qa-task", "--qa-seq", "1",
+            "--reply", "Use A", "--now", after_orig,
+        )[0], 3)
+        self.assertEqual(_team_cli(
+            "answer", "--team-repo", str(self.clone_b), "--task-id", "qa-task", "--qa-seq", "1",
+            "--reply", "Use A", "--now", after_orig,
+        )[0], 3)
+        self.assertIn("STALE_ANSWER", _team_cli(
+            "answer", "--team-repo", str(self.clone_a), "--task-id", "qa-task", "--qa-seq", "9",
+            "--reply", "Use A", "--now", after_orig,
+        )[2])
+        self.assertIn("LEAK_BLOCKED", _team_cli(
+            "answer", "--team-repo", str(self.clone_a), "--task-id", "qa-task", "--qa-seq", "1",
+            "--reply", "key " + "s" + "k-" + "Z" * 24, "--now", after_orig,
+        )[2])
+        # Authorized answer revives lease
+        rc_an, out_an, err_an = _team_cli(
+            "answer", "--team-repo", str(self.clone_a), "--task-id", "qa-task", "--qa-seq", "1",
+            "--reply", "Use A", "--now", after_orig,
+        )
+        self.assertEqual(rc_an, 0, err_an)
+        self.assertTrue(json.loads(out_an)["lease_revived"])
+
+        # Block again, expire past 24h+skew -> dev-c takes over settling used_bp_so_far (1.5%), late answer=false
+        t2 = (self.now_dt + dt.timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual(_team_cli(
+            "block", "--team-repo", str(self.clone_b), "--task-id", "qa-task",
+            "--question", "Second question?", "--used-pct", "1.5", "--now", t2,
+        )[0], 0)
+        t_late = (self.now_dt + dt.timedelta(hours=26)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual(self._adv(self.clone_b, "dev-b", 90, 10, 50)[0], 0) if False else None
+        # Keep dev-b's offer unexpired by checking claim directly at t_late with re-advertised dev-c
+        future_rst = (self.now_dt + dt.timedelta(hours=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual(_team_cli(
+            "advertise", "--team-repo", str(self.clone_c), "--opt-in", "--remaining-pct", "80",
+            "--reserve-pct", "10", "--max-contribution-pct", "50", "--allowed-repo", "app-core",
+            "--allowed-branch-prefix", "team/", "--reset-at", future_rst, "--ttl-min", "1440", "--now", t_late,
+        )[0], 0)
+        rc_tk, out_tk, err_tk = _team_cli(
+            "claim", "--team-repo", str(self.clone_c), "--task-id", "qa-task", "--now", t_late,
+        )
+        self.assertEqual(rc_tk, 0, err_tk)
+        self.assertEqual(json.loads(out_tk)["claim"]["epoch"], 2)
+        rc_la, out_la, err_la = _team_cli(
+            "answer", "--team-repo", str(self.clone_a), "--task-id", "qa-task", "--qa-seq", "2",
+            "--reply", "Late answer", "--now", t_late,
+        )
+        self.assertEqual(rc_la, 0, err_la)
+        self.assertFalse(json.loads(out_la)["lease_revived"])
 
 
 if __name__ == "__main__":

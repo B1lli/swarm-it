@@ -1,0 +1,381 @@
+"""Unit and mock-CLI E2E tests for swarm_it_team_run.py (P2 zero-daemon runner)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "skills" / "swarm-it" / "scripts"
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+import swarm_it_team_run as srun  # noqa: E402
+from swarm_it_lib import team_store as ts  # noqa: E402
+
+TEAM_SCRIPT = SCRIPTS_DIR / "swarm_it_team.py"
+RUNNER_SCRIPT = SCRIPTS_DIR / "swarm_it_team_run.py"
+
+
+def _git_run(cwd: pathlib.Path, *args: str) -> str:
+    env = dict(
+        os.environ,
+        GIT_AUTHOR_NAME="test-user",
+        GIT_AUTHOR_EMAIL="noreply@localhost",
+        GIT_COMMITTER_NAME="test-user",
+        GIT_COMMITTER_EMAIL="noreply@localhost",
+        GIT_TERMINAL_PROMPT="0",
+    )
+    proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, env=env, check=True)
+    return proc.stdout.strip()
+
+
+def _cli(script: pathlib.Path, *args: str, env_extra: dict[str, str] | None = None) -> tuple[int, str, str]:
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    if env_extra:
+        env.update(env_extra)
+    proc = subprocess.run([sys.executable, "-B", str(script), *args], capture_output=True, text=True,
+                          env=env, check=False)
+    return (proc.returncode, proc.stdout, proc.stderr)
+
+
+class TestTeamRunnerUnit(unittest.TestCase):
+    def test_cmd_builder_env_scrub_and_no_claude_bare(self) -> None:
+        wt = pathlib.Path("/tmp/wt")
+        cmd_cx, iso_cx = srun.build_agent_cmd(
+            "codex", "/bin/codex", wt, "--ignore-user-config --ignore-rules --json", model="gpt-5"
+        )
+        self.assertEqual(iso_cx, "full")
+        self.assertIn("--ignore-user-config", cmd_cx)
+        self.assertEqual(cmd_cx[-1], "-")
+
+        cmd_cl, iso_cl = srun.build_agent_cmd(
+            "claude", "/bin/claude", wt, "--safe-mode --restricted --strict-mcp-config --permission-prompts"
+        )
+        self.assertEqual(iso_cl, "full")
+        self.assertNotIn("--bare", cmd_cl)
+        self.assertIn("--strict-mcp-config", cmd_cl)
+        self.assertIn("--permission-prompts", cmd_cl)
+
+        cmd_gm, iso_gm = srun.build_agent_cmd("gemini", "/bin/gemini", wt, "--sandbox")
+        self.assertEqual(iso_gm, "full")
+        self.assertIn("--sandbox", cmd_gm)
+
+        old = dict(os.environ)
+        os.environ["OPENAI_API_KEY"] = "test-placeholder-openai"
+        os.environ["ANTHROPIC_API_KEY"] = "test-placeholder-anthropic"
+        os.environ["SSH_AUTH_SOCK"] = "/tmp/fake.sock"
+        try:
+            env = srun.build_agent_env("codex", "/opt/bin", "/tmp/alt-codex")
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        self.assertNotIn("OPENAI_API_KEY", env)
+        self.assertNotIn("ANTHROPIC_API_KEY", env)
+        self.assertNotIn("SSH_AUTH_SOCK", env)
+        self.assertTrue(env["PATH"].startswith("/opt/bin:"))
+
+    def test_resolve_agent_bin_nvm_sort_and_unsafe_perms(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="swarm-bin-") as tmp:
+            root = pathlib.Path(tmp)
+            v18 = root / ".nvm" / "versions" / "node" / "v18.19.0" / "bin"
+            v20 = root / ".nvm" / "versions" / "node" / "v20.11.0" / "bin"
+            for d in (v18, v20):
+                d.mkdir(parents=True)
+                f = d / "myagent"
+                f.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                os.chmod(f, 0o755)
+            old_h, old_p = os.environ.get("HOME"), os.environ.get("PATH")
+            os.environ["HOME"], os.environ["PATH"] = str(root), "/nonexistent"
+            try:
+                resolved, bdir = srun.resolve_agent_bin("myagent")
+            finally:
+                if old_h is not None:
+                    os.environ["HOME"] = old_h
+                if old_p is not None:
+                    os.environ["PATH"] = old_p
+            self.assertEqual(resolved, str(v20 / "myagent"))
+            self.assertEqual(bdir, str(v20))
+
+            bad = root / "world_write"
+            bad.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            os.chmod(bad, 0o777)
+            with self.assertRaises(ts.TeamError) as ctx:
+                srun.resolve_agent_bin("codex", str(bad))
+            self.assertEqual(ctx.exception.code, "AGENT_BIN_UNSAFE")
+
+    def test_guard_lifeline_kills_child_on_parent_sigkill(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="swarm-guard-") as tmp:
+            root = pathlib.Path(tmp)
+            pid_file = root / "child.pid"
+            prompt_f = root / "prompt.txt"
+            prompt_f.write_text("hi\n", encoding="utf-8")
+            child_py = root / "sleeper.py"
+            child_py.write_text(
+                f"import os, time\nopen({str(pid_file)!r}, 'w').write(str(os.getpid()))\ntime.sleep(30)\n",
+                encoding="utf-8",
+            )
+            parent_py = root / "runner_stub.py"
+            parent_py.write_text(
+                f"import subprocess, sys, time\n"
+                f"p = subprocess.Popen([sys.executable, '-B', {str(RUNNER_SCRIPT)!r}, '_guard', "
+                f"{str(prompt_f)!r}, sys.executable, '-B', {str(child_py)!r}], "
+                f"stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                f"time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            parent = subprocess.Popen([sys.executable, "-B", str(parent_py)],
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for _ in range(80):
+                if pid_file.is_file() and pid_file.read_text().strip():
+                    break
+                time.sleep(0.05)
+            cpid = int(pid_file.read_text().strip())
+            parent.kill()  # SIGKILL runner parent; EOF on guard stdin kills child group
+            parent.wait(timeout=5.0)
+            alive = True
+            for _ in range(40):
+                try:
+                    os.kill(cpid, 0)
+                    time.sleep(0.05)
+                except OSError:
+                    alive = False
+                    break
+            if alive:
+                try:
+                    os.kill(cpid, 9)
+                except OSError:
+                    pass
+            self.assertFalse(alive, "guard child process survived parent SIGKILL")
+
+
+class TestTeamRunnerE2E(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="swarm-run-e2e-")
+        self.root = pathlib.Path(self._tmp.name)
+        self.coord_remote = self.root / "coord.git"
+        self.work_remote = self.root / "work-remote.git"
+        self.clone_a = self.root / "clone-a.git"
+        self.clone_b = self.root / "clone-b.git"
+        self.work_a = self.root / "work-a"
+        self.work_b = self.root / "work-b"
+        self.fake_home = self.root / "fake-home"
+        self.xdg = self.root / "xdg"
+        self.fake_home.mkdir()
+        for r in (self.coord_remote, self.work_remote):
+            subprocess.run(["git", "init", "--bare", str(r)], check=True, capture_output=True)
+        self.work_a.mkdir()
+        _git_run(self.work_a, "init", "-b", "main")
+        (self.work_a / "src").mkdir()
+        (self.work_a / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+        (self.work_a / "docs").mkdir()
+        (self.work_a / "docs" / "b.md").write_text("Change x to 2.\n", encoding="utf-8")
+        _git_run(self.work_a, "add", ".")
+        _git_run(self.work_a, "commit", "-m", "init")
+        _git_run(self.work_a, "remote", "add", "origin", str(self.work_remote))
+        _git_run(self.work_a, "push", "-u", "origin", "main")
+        subprocess.run(["git", "clone", str(self.work_remote), str(self.work_b)], check=True, capture_output=True)
+        self.base_sha = _git_run(self.work_a, "rev-parse", "HEAD")
+
+        now_dt = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+        self.now = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.rst = (now_dt + dt.timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self._write_codex_telemetry(used=20.0)  # 80% remaining
+
+        self.assertEqual(_cli(TEAM_SCRIPT, "init", "--team-repo", str(self.clone_a), "--member", "dev-a",
+                              "--team-id", "t1", "--remote", str(self.coord_remote))[0], 0)
+        self.assertEqual(_cli(TEAM_SCRIPT, "init", "--team-repo", str(self.clone_b), "--member", "dev-b",
+                              "--team-id", "t1", "--remote", str(self.coord_remote),
+                              "--trusted-submitter", "dev-a", "--repo-map", f"app-core={self.work_b}")[0], 0)
+        self.assertEqual(_cli(TEAM_SCRIPT, "advertise", "--team-repo", str(self.clone_b), "--opt-in",
+                              "--remaining-pct", "80", "--reserve-pct", "10", "--max-contribution-pct", "40",
+                              "--allowed-repo", "app-core", "--allowed-branch-prefix", "team/",
+                              "--reset-at", self.rst, "--now", self.now)[0], 0)
+        gd_b = ts._resolve_git_dir(self.clone_b)
+        ts._io.atomic_write_text_durable(
+            str(ts.verify_profiles_path(gd_b)),
+            json.dumps({"schema": 1, "profiles": {"unit": {
+                "argv": ["{python}", "-B", "-c",
+                         "import pathlib, sys; "
+                         "sys.exit(0 if 'x = 2' in pathlib.Path('src/app.py').read_text() else 1)"],
+                "timeout_sec": 30, "repos": ["app-core"], "gate_paths": [],
+            }}}) + "\n",
+            mode=0o600,
+        )
+        self.env_run = {"HOME": str(self.fake_home), "SWARM_IT_HOME": str(self.xdg), "SWARM_IT_FAST_RETRY": "1"}
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _write_codex_telemetry(self, *, used: float, name: str = "r0.jsonl") -> pathlib.Path:
+        d = self.fake_home / ".codex" / "sessions" / "2026"
+        d.mkdir(parents=True, exist_ok=True)
+        fp = d / name
+        fp.write_text(json.dumps({"timestamp": self.now, "payload": {"type": "token_count", "rate_limits": {
+            "primary": {"used_percent": used, "resets_at": self.rst, "window_minutes": 300}
+        }}}) + "\n", encoding="utf-8")
+        return fp
+
+    def _make_mock_cli(self, name: str, body: str) -> pathlib.Path:
+        p = self.root / name
+        p.write_text("#!" + sys.executable + "\n" + textwrap.dedent(body), encoding="utf-8")
+        os.chmod(p, 0o755)
+        return p
+
+    def _submit_task(self, tid: str = "run-1", profile: str = "unit") -> None:
+        args = ["submit", "--team-repo", str(self.clone_a), "--task-id", tid, "--repo", "app-core",
+                "--repo-dir", str(self.work_a), "--base-ref", "main", "--write-scope", "app-core:src/",
+                "--brief-path", "docs/b.md", "--goal", "Set x = 2", "--budget-pct", "5", "--now", self.now]
+        if profile:
+            args.extend(["--verify-profile", profile])
+        rc, _, err = _cli(TEAM_SCRIPT, *args)
+        self.assertEqual(rc, 0, err)
+
+    def test_trust_gate_quota_unobserved_and_dry_run(self) -> None:
+        self._submit_task()
+        untrusted = self.root / "untrusted.git"
+        self.assertEqual(_cli(TEAM_SCRIPT, "init", "--team-repo", str(untrusted), "--member", "dev-u",
+                              "--remote", str(self.coord_remote))[0], 0)
+        mock_ok = self._make_mock_cli("m_ok.py", "import sys; print('--ignore-user-config --ignore-rules')")
+        rc_t, _, err_t = _cli(RUNNER_SCRIPT, "run", "--agent", "codex", "--agent-bin", str(mock_ok),
+                              "--team-repo", str(untrusted), env_extra=self.env_run)
+        self.assertEqual(rc_t, 3)
+        self.assertIn("TRUST_REQUIRED", err_t)
+
+        # gemini without --attest-remaining-pct -> QUOTA_UNOBSERVED
+        rc_q, _, err_q = _cli(RUNNER_SCRIPT, "run", "--agent", "gemini", "--agent-bin", str(mock_ok),
+                              "--team-repo", str(self.clone_b), "--dry-run", env_extra=self.env_run)
+        self.assertEqual(rc_q, 3)
+        self.assertIn("QUOTA_UNOBSERVED", err_q)
+
+        # dry-run succeeds with zero writes to coord main
+        before_tip = _git_run(self.coord_remote, "rev-parse", "refs/heads/main")
+        rc_d, out_d, err_d = _cli(RUNNER_SCRIPT, "run", "--agent", "codex", "--agent-bin", str(mock_ok),
+                                  "--team-repo", str(self.clone_b), "--dry-run", "--now", self.now,
+                                  env_extra=self.env_run)
+        self.assertEqual(rc_d, 0, err_d)
+        dd = json.loads(out_d)
+        self.assertEqual(dd["outcome"], "dry_run")
+        self.assertEqual(dd["isolation"], "full")
+        self.assertEqual(_git_run(self.coord_remote, "rev-parse", "refs/heads/main"), before_tip)
+
+    def test_full_mock_run_confounded_settlement_and_429_retry(self) -> None:
+        self._submit_task("ok-1")
+        cnt_f = self.root / "attempts.txt"
+        mock = self._make_mock_cli("m_edit.py", f"""
+            import json, os, pathlib, sys, time
+            if "--help" in sys.argv:
+                print("--ignore-user-config --ignore-rules --json")
+                raise SystemExit(0)
+            p = pathlib.Path({str(cnt_f)!r})
+            n = int(p.read_text()) + 1 if p.is_file() else 1
+            p.write_text(str(n))
+            if n == 1:
+                print("HTTP 429 rate_limit retry-after: 0")
+                raise SystemExit(0)
+            wt = pathlib.Path(sys.argv[sys.argv.index("-C") + 1])
+            (wt / "src" / "app.py").write_text("x = 2\\n", encoding="utf-8")
+            print(json.dumps({{"thread_id": "thr-1", "usage": {{
+                "input_tokens": 500, "cached_input_tokens": 200, "output_tokens": 50
+            }}}}))
+            print(json.dumps({{"swarm_status": "done"}}))
+        """)
+        # Simulate concurrent session file touched during run (confounds quota delta)
+        self._write_codex_telemetry(used=22.0, name="other.jsonl")
+        os.utime(self.fake_home / ".codex" / "sessions" / "2026" / "other.jsonl", None)
+        rc, out, err = _cli(RUNNER_SCRIPT, "run", "--agent", "codex", "--agent-bin", str(mock),
+                            "--team-repo", str(self.clone_b), "--max-tasks", "1", "--now", self.now,
+                            env_extra=self.env_run)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(json.loads(out)["outcome"], "completed")
+        self.assertEqual(cnt_f.read_text().strip(), "2")  # retried once after 429
+        st = json.loads(_cli(TEAM_SCRIPT, "status", "--team-repo", str(self.clone_a), "--sync", "--now", self.now)[1])
+        res = st["results"][0]
+        self.assertEqual(res["telemetry"]["input_tokens"], 500)
+        self.assertEqual(res["telemetry"]["cached_tokens"], 200)
+        self.assertEqual(res["telemetry"]["output_tokens"], 50)
+        self.assertIsNotNone(res["telemetry"]["quota_pct_before"])
+        # Branch pushed to work_remote matches result.commit_oid
+        self.assertEqual(_git_run(self.work_remote, "rev-parse", f"refs/heads/{res['branch']}"), res["commit_oid"])
+
+    def test_scope_leak_tamper_guards_and_block_resume(self) -> None:
+        # 1. Leak in added line -> failed, LEAK_SUSPECT printed WITHOUT secret literal
+        self._submit_task("leak-1")
+        fake_sk = "s" + "k-" + "Q" * 24
+        m_leak = self._make_mock_cli("m_leak.py", f"""
+            import pathlib, sys
+            if "--help" in sys.argv:
+                print("--ignore-user-config --ignore-rules --json"); raise SystemExit(0)
+            wt = pathlib.Path(sys.argv[sys.argv.index("-C") + 1])
+            (wt / "src" / "app.py").write_text("x = 2\\nKEY = '{fake_sk}'\\n", encoding="utf-8")
+            print('{{"swarm_status": "done"}}')
+        """)
+        rc_l, _, err_l = _cli(RUNNER_SCRIPT, "run", "--agent", "codex", "--task-id", "leak-1",
+                              "--agent-bin", str(m_leak), "--team-repo", str(self.clone_b),
+                              "--now", self.now, env_extra=self.env_run)
+        self.assertEqual(rc_l, 3)
+        self.assertIn("LEAK_SUSPECT", err_l)
+        self.assertNotIn(fake_sk, err_l)
+
+        # 2. Tampering .git pointer -> WORKTREE_TAMPERED
+        self._submit_task("tamper-1")
+        m_tamp = self._make_mock_cli("m_tamp.py", """
+            import pathlib, sys
+            if "--help" in sys.argv:
+                print("--ignore-user-config --ignore-rules --json"); raise SystemExit(0)
+            wt = pathlib.Path(sys.argv[sys.argv.index("-C") + 1])
+            (wt / ".git").write_text("gitdir: /evil\\n", encoding="utf-8")
+        """)
+        rc_tp, _, err_tp = _cli(RUNNER_SCRIPT, "run", "--agent", "codex", "--task-id", "tamper-1",
+                                "--agent-bin", str(m_tamp), "--team-repo", str(self.clone_b),
+                                "--now", self.now, env_extra=self.env_run)
+        self.assertEqual(rc_tp, 3)
+        self.assertIn("WORKTREE_TAMPERED", err_tp)
+
+        # 3. blocked -> answer -> --resume completes cleanly
+        self._submit_task("blk-1")
+        flag_f = self.root / "answered.flag"
+        m_blk = self._make_mock_cli("m_blk.py", f"""
+            import json, pathlib, sys
+            if "--help" in sys.argv:
+                print("--ignore-user-config --ignore-rules --json"); raise SystemExit(0)
+            prompt = sys.stdin.read()
+            if "Use x = 2" in prompt:
+                wt = pathlib.Path(sys.argv[sys.argv.index("-C") + 1])
+                (wt / "src" / "app.py").write_text("x = 2\\n", encoding="utf-8")
+                pathlib.Path({str(flag_f)!r}).write_text("done")
+                print(json.dumps({{"swarm_status": "done"}}))
+            else:
+                print(json.dumps({{"swarm_status": "blocked", "question": "Set x to 2?", "options": ["yes", "no"]}}))
+        """)
+        rc_b, out_b, err_b = _cli(RUNNER_SCRIPT, "run", "--agent", "codex", "--task-id", "blk-1",
+                                  "--agent-bin", str(m_blk), "--team-repo", str(self.clone_b),
+                                  "--now", self.now, env_extra=self.env_run)
+        self.assertEqual(rc_b, 0, err_b)
+        self.assertEqual(json.loads(out_b)["outcome"], "blocked")
+        # Before answer: --resume returns idle
+        rc_id, out_id, _ = _cli(RUNNER_SCRIPT, "run", "--agent", "codex", "--task-id", "blk-1", "--resume",
+                                "--agent-bin", str(m_blk), "--team-repo", str(self.clone_b),
+                                "--now", self.now, env_extra=self.env_run)
+        self.assertEqual(rc_id, 0)
+        self.assertEqual(json.loads(out_id)["outcome"], "idle")
+        # Answer from dev-a -> --resume finishes task
+        self.assertEqual(_cli(TEAM_SCRIPT, "answer", "--team-repo", str(self.clone_a), "--task-id", "blk-1",
+                              "--qa-seq", "1", "--reply", "Use x = 2", "--now", self.now)[0], 0)
+        rc_rs, out_rs, err_rs = _cli(RUNNER_SCRIPT, "run", "--agent", "codex", "--task-id", "blk-1", "--resume",
+                                     "--agent-bin", str(m_blk), "--team-repo", str(self.clone_b),
+                                     "--now", self.now, env_extra=self.env_run)
+        self.assertEqual(rc_rs, 0, err_rs)
+        self.assertEqual(json.loads(out_rs)["outcome"], "completed")
+        self.assertTrue(flag_f.is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

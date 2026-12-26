@@ -202,6 +202,35 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" explain --tasks examples/sample_multim
   --resource human_patience=6/15,kind=cognitive_budget,unit=min --format json
 ```
 
+### Optional: Share Idle Quota Across Machines (`swarm_it_team.py`)
+
+Share spare Codex or Claude quota with zero API keys, zero tokens, and zero extra servers. It uses a plain Git repo of JSON files and defaults to `~/.local/share/swarm-it/team/default.git` (or `$XDG_DATA_HOME/swarm-it/team/default.git`), so you do not need to set `--team-repo` or `SWARM_IT_TEAM_REPO` every time.
+
+Two common setups:
+
+1. **One person, multiple machines (LAN / ZeroTier / Tailscale)**: Run `init` on your primary machine to create a local bare repo (no GitHub repo needed), then connect your second machine over SSH with one `join` command.
+2. **Teammates or a small team**: Create an empty private Git repo (GitHub, GitLab, or Gitea, JSON state only, force push disabled). Run `init --remote <git-url>` and copy the printed `join_command` to teammates.
+
+3 steps to start:
+
+```bash
+S="skills/swarm-it/scripts/swarm_it_team.py"
+
+# 1) Create the coordination repo (omit --remote for local LAN/SSH bare repo)
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" init --member host-a --remote <git-url>
+
+# 2) On each extra machine or teammate laptop: 1-line join reading real local quota
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" join --remote <git-url> --member m4-air \
+  --opt-in --auto-quota --reserve-pct 20 --max-contribution-pct 40 --allowed-repo app-core
+
+# 3) See teammate headroom in census (auto-syncs every 30s with <=3s timeout) and leave anytime
+export SWARM_IT_REMOTE_CLI="$S"
+PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py census --skip-local
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" withdraw
+```
+
+`--auto-quota` reads real local Codex/Claude telemetry and fails closed if none is found (prompting for `--remaining-pct <N>`). See [`skills/swarm-it/references/team-federation.md`](skills/swarm-it/references/team-federation.md) for task claims, verification, and safety rules.
+
 ### Optional: Remote / Custom Resource Inventory
 
 If you run your own external worker queue or fleet CLI that outputs JSON on `<cli> quota status`, opt in explicitly:

@@ -200,6 +200,35 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" explain --tasks examples/sample_multim
   --resource human_patience=6/15,kind=cognitive_budget,unit=min --format json
 ```
 
+### 团队共享与多机协作（可选，`swarm_it_team.py`）
+
+不共享任何 API Key、Token 或账号，只用一个只存 JSON 状态的普通 Git 仓库，就能把闲置的 Codex 或 Claude 额度借给自己的其他电脑或队友。省略 `--team-repo` 和 `SWARM_IT_TEAM_REPO` 时，默认放在 `~/.local/share/swarm-it/team/default.git`（或 `$XDG_DATA_HOME/swarm-it/team/default.git`）。
+
+两种常见用法：
+
+1. **一个人多台机器（同局域网 / ZeroTier / Tailscale）**：直接用主力机的本地裸仓加 SSH 地址，不需要建 GitHub 仓库，副机一行 `join --auto-quota` 就能连上。
+2. **同事 / 小团队跨机共享**：建一个关闭 force push 的私有空 Git 仓（GitHub/GitLab/Gitea，只存 JSON 协调状态），队友一行 `join --auto-quota` 接入，零凭据共享，随时 `withdraw` 下线。
+
+3 步上手：
+
+```bash
+S="skills/swarm-it/scripts/swarm_it_team.py"
+
+# 1) 建团（局域网单人多机直接省略 --remote，终端会打印可直接复制的 join_command）
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" init --member host-a --remote <git-url>
+
+# 2) 副机或队友一行加入（自动读本机真实 Codex/Claude 额度，默认前缀 team/）
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" join --remote <git-url> --member m4-air \
+  --opt-in --auto-quota --reserve-pct 20 --max-contribution-pct 40 --allowed-repo app-core
+
+# 3) census 直接看到队友余量（超过 30 秒自动轻同步，超时 <=3 秒），随时 withdraw 退出
+export SWARM_IT_REMOTE_CLI="$S"
+PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py census --skip-local
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" withdraw
+```
+
+如果本机探测不到有效额度或数据已过期，`--auto-quota` 会直接报错并提示改用 `--remaining-pct <N>`，绝不编造假数字。更多领单、校验与安全规则见 [`skills/swarm-it/references/team-federation.md`](skills/swarm-it/references/team-federation.md)。
+
 ### 可选：接入你自己的远端队列或工具
 
 如果你自己维护了支持 `<cli> quota status` 输出 JSON 的外部工具，可以显式配置环境变量接入：

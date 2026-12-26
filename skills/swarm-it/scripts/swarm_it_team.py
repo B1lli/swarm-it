@@ -43,7 +43,9 @@ MAX_LEASE_SEC = 86400
 DEFAULT_CLOCK_SKEW_SEC = 300
 DEFAULT_HEARTBEAT_TTL_SEC = 21600
 DEFAULT_CACHE_STALE_SEC = 900
+DEFAULT_AUTO_SYNC_SEC = 30.0
 DEFAULT_FETCH_TIMEOUT_SEC = 5.0
+DEFAULT_AUTO_FETCH_TIMEOUT_SEC = 3.0
 DEFAULT_VERIFY_TIMEOUT_SEC = 60.0
 MAX_JSON_BYTES = 65536
 MAX_CHANGED_FILES = 200
@@ -61,6 +63,8 @@ _TOKEN_RE = re.compile(r"^[0-9a-f]{16,64}$")
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _FLAGSHIP_TOK_RE = re.compile(r"(?:opus|o3|o1|gpt-5|gemini-pro|flagship|codex|claude)", re.I)
 _LEAN_TOK_RE = re.compile(r"(?:flash|lite|haiku|lean|mini|nano)", re.I)
+_SAFE_ARG_RE = re.compile(r"^[A-Za-z0-9._:/@+\-=]+$")
+_LOCAL_QUOTA_SOURCES = frozenset({"codex_telemetry", "claude_telemetry"})
 _TIERS = frozenset({"T1", "T2", "T3", "T4"})
 _MODEL_TIERS = frozenset({"flagship", "standard", "lean"})
 _SIZE_BUDGET_PCT = {"S": 2.0, "M": 5.0, "L": 10.0}
@@ -557,6 +561,55 @@ def _load_policy(git_dir: pathlib.Path) -> Dict[str, Any]:
     return data
 
 
+def _read_json_opt(path: pathlib.Path) -> Optional[Dict[str, Any]]:
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        data = _io.read_json_strict(str(path))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _unlink_quiet(path: pathlib.Path) -> None:
+    try:
+        if path.exists():
+            path.unlink()
+    except OSError:
+        pass
+
+
+def _default_team_repo() -> pathlib.Path:
+    return _io.xdg_data_dir() / "team" / "default.git"
+
+
+def _resolve_repo_arg(team_repo: Optional[str]) -> pathlib.Path:
+    raw = team_repo or os.environ.get(TEAM_REPO_ENV, "")
+    return pathlib.Path(raw) if raw else _default_team_repo()
+
+
+def _resolve_ctx(
+    team_repo: Optional[str], member_override: Optional[str] = None, *, key: str = "member_id"
+) -> Tuple[pathlib.Path, Dict[str, Any], str, str]:
+    git_dir = _resolve_git_dir(_resolve_repo_arg(team_repo))
+    pol = _load_policy(git_dir)
+    mid = _check_id(member_override or pol.get("member_id"), key)
+    return (git_dir, pol, mid, str(pol.get("ref") or DEFAULT_REF))
+
+
+def _shell_arg(val: str) -> str:
+    return val if _SAFE_ARG_RE.match(val) else "'" + val.replace("'", "'\\''") + "'"
+
+
+def _render_join_command(remote: Optional[str]) -> str:
+    return (
+        f"PYTHONDONTWRITEBYTECODE=1 python3 -B swarm_it_team.py join "
+        f"--remote {_shell_arg(remote) if remote else '<git-url>'} "
+        "--member <member-id> --opt-in --auto-quota "
+        "--reserve-pct 20 --max-contribution-pct 40 --allowed-repo <repo-id>"
+    )
+
+
 def _save_policy(git_dir: pathlib.Path, policy: Dict[str, Any]) -> None:
     _io.atomic_write_text_durable(str(_policy_path(git_dir)), json.dumps(policy, indent=2) + "\n", mode=0o600)
 
@@ -566,20 +619,28 @@ def _record_sync_meta(git_dir: pathlib.Path, ref: str, tip: Optional[str]) -> No
     _io.atomic_write_text_durable(str(_sync_meta_path(git_dir)), json.dumps(meta) + "\n", mode=0o600)
 
 
+def _sync_age_sec(git_dir: pathlib.Path, ref: str, *, expected_tip: Optional[str] = None,
+                  check_tip: bool = False) -> Optional[float]:
+    meta = _read_json_opt(_sync_meta_path(git_dir))
+    if not meta or meta.get("ref") != ref or (check_tip and meta.get("tip") != expected_tip):
+        return None
+    st = meta.get("synced_at")
+    return max(0.0, time.time() - float(st)) if _is_num(st) else None
+
+
 def _is_sync_cache_stale(git_dir: pathlib.Path, ref: str, tip: Optional[str]) -> bool:
     if not _has_origin(git_dir):
         return False
-    sp = _sync_meta_path(git_dir)
-    if not sp.is_file() or sp.is_symlink():
-        return True
-    try:
-        meta = _io.read_json_strict(str(sp))
-    except (OSError, ValueError):
-        return True
-    if not isinstance(meta, dict) or meta.get("ref") != ref or meta.get("tip") != tip:
-        return True
-    st = meta.get("synced_at")
-    return not _is_num(st) or (time.time() - float(st)) > DEFAULT_CACHE_STALE_SEC
+    age = _sync_age_sec(git_dir, ref, expected_tip=tip, check_tip=True)
+    return age is None or age > DEFAULT_CACHE_STALE_SEC
+
+
+def _fetch_tip_locked(
+    git_dir: pathlib.Path, ref: str, *, timeout_sec: float = DEFAULT_FETCH_TIMEOUT_SEC,
+    lock_timeout_sec: float = 10.0,
+) -> Optional[str]:
+    with _io.file_lock(str(_local_dir(git_dir) / "team.lock"), timeout_sec=lock_timeout_sec):
+        return _fetch_tip(git_dir, ref, timeout_sec=timeout_sec)
 
 
 def _has_origin(git_dir: pathlib.Path) -> bool:
@@ -606,6 +667,7 @@ def _fetch_tip(git_dir: pathlib.Path, ref: str, *, timeout_sec: float = DEFAULT_
     full = _validate_ref_full(ref)
     if not _has_origin(git_dir):
         return _local_tip(git_dir, full)
+    deadline = time.monotonic() + timeout_sec
     ls_out = _git(git_dir, ["ls-remote", "--heads", "origin", "--", full], timeout_sec=timeout_sec, check=True)
     if not ls_out.stdout.strip():
         if _local_tip(git_dir, full) is not None:
@@ -613,7 +675,8 @@ def _fetch_tip(git_dir: pathlib.Path, ref: str, *, timeout_sec: float = DEFAULT_
         _record_sync_meta(git_dir, full, None)
         return None
     tref = _tracking_ref(full)
-    proc = _git(git_dir, ["fetch", "--no-tags", "origin", f"{full}:{tref}"], timeout_sec=timeout_sec, check=False)
+    rem_t = max(0.2, deadline - time.monotonic())
+    proc = _git(git_dir, ["fetch", "--no-tags", "origin", f"{full}:{tref}"], timeout_sec=rem_t, check=False)
     if proc.returncode != 0:
         err = _sanitize_text(proc.stderr.decode("utf-8", errors="replace"), 200)
         raise TeamError("REWIND_OR_FETCH", f"fetch failed closed (possible rewind): {err}", 4)
@@ -932,31 +995,12 @@ def _write_receipt(git_dir: pathlib.Path, task_id: str, receipt: Dict[str, Any],
 
 
 def _read_receipt(git_dir: pathlib.Path, task_id: str, *, pending: bool = False) -> Optional[Dict[str, Any]]:
-    rp = _receipt_path(git_dir, task_id, pending=pending)
-    if not rp.is_file() or rp.is_symlink():
-        return None
-    try:
-        data = _io.read_json_strict(str(rp))
-        return data if isinstance(data, dict) else None
-    except (OSError, ValueError):
-        return None
+    return _read_json_opt(_receipt_path(git_dir, task_id, pending=pending))
 
 
 def _promote_pending_receipt(git_dir: pathlib.Path, task_id: str, receipt: Dict[str, Any]) -> None:
     _write_receipt(git_dir, task_id, receipt, pending=False)
-    pp = _receipt_path(git_dir, task_id, pending=True)
-    try:
-        if pp.exists():
-            pp.unlink()
-    except OSError:
-        pass
-
-
-def _resolve_repo_arg(team_repo: Optional[str]) -> pathlib.Path:
-    raw = team_repo or os.environ.get(TEAM_REPO_ENV, "")
-    if not raw:
-        raise TeamError("NO_TEAM_REPO", f"set --team-repo or {TEAM_REPO_ENV}", 2)
-    return pathlib.Path(raw)
+    _unlink_quiet(_receipt_path(git_dir, task_id, pending=True))
 
 
 # ---------------------------------------------------------------------------
@@ -981,19 +1025,81 @@ def _team_policy_params(state: Dict[str, Any]) -> Tuple[int, int, int, int]:
     return (floor_bp, def_lease, skew_sec, ttl_sec)
 
 
-def _is_dep_satisfied(dep_id: str, state: Dict[str, Any]) -> bool:
-    res = state["results"].get(dep_id)
-    ver = state["verdicts"].get(dep_id)
-    if not res or not ver:
+def _probe_local_quota(
+    pool_id: Optional[str], *, reserve_pct: float, now_iso: Optional[str] = None
+) -> Tuple[float, Optional[str], str, str, str]:
+    """Read real local Codex/Claude telemetry via swarm_it.py census --skip-remote."""
+    script = pathlib.Path(__file__).resolve().parent / "swarm_it.py"
+    if not script.is_file():
+        raise TeamError("AUTO_QUOTA_UNAVAILABLE", "swarm_it.py missing; pass --remaining-pct <N>", 2)
+    cmd = [sys.executable, "-B", str(script), "census", "--skip-remote",
+           "--reserve-pct", str(max(RESERVE_FLOOR_PCT, reserve_pct)), "--format", "json"]
+    if now_iso:
+        cmd.extend(["--now", now_iso])
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=10.0,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise TeamError("AUTO_QUOTA_UNAVAILABLE",
+                        f"local census failed ({type(exc).__name__}); pass --remaining-pct <N>", 2) from exc
+    if proc.returncode != 0:
+        raise TeamError("AUTO_QUOTA_UNAVAILABLE",
+                        f"local census exit {proc.returncode}; pass --remaining-pct <N>", 2)
+    try:
+        payload = _io.loads_json_strict(proc.stdout)
+    except ValueError as exc:
+        raise TeamError("AUTO_QUOTA_UNAVAILABLE", "invalid local census JSON; pass --remaining-pct <N>", 2) from exc
+    pools = [
+        p for p in (payload.get("pools") if isinstance(payload, dict) else None) or []
+        if isinstance(p, dict) and str(p.get("source") or "") in _LOCAL_QUOTA_SOURCES
+    ]
+    if pool_id:
+        match = [p for p in pools if p.get("id") == pool_id]
+        if not match:
+            raise TeamError("AUTO_QUOTA_UNAVAILABLE",
+                            f"local pool '{pool_id}' not found; pass --remaining-pct <N>", 2)
+        pools = match
+    elig = [
+        p for p in pools
+        if bool(p.get("eligible")) and _is_num(p.get("remaining_pct"))
+        and "stale" not in (p.get("reasons") or []) and not bool(p.get("is_metered_paid"))
+    ]
+    if not elig:
+        hint = ",".join(str(r) for p in pools for r in (p.get("reasons") or []) if r) or "none_detected"
+        raise TeamError("AUTO_QUOTA_UNAVAILABLE",
+                        f"no eligible local Codex/Claude quota ({hint}); pass --remaining-pct <N>", 2)
+    best = max(elig, key=lambda p: (float(p.get("usable_pct") or 0.0), float(p["remaining_pct"])))
+    raw_prov = str(best.get("provider") or "codex")
+    auto_prov = _check_id(raw_prov[6:] if raw_prov.startswith("local-") else raw_prov, "provider")
+    tier = str(best.get("model_tier") or "flagship")
+    rst = str(best["reset_at"]) if isinstance(best.get("reset_at"), str) else None
+    return (float(best["remaining_pct"]), rst, auto_prov, tier if tier in _MODEL_TIERS else "flagship", str(best["id"]))
+
+
+def _verdict_matches(
+    ver: Optional[Dict[str, Any]], claim_or_res: Optional[Dict[str, Any]],
+    *, commit_oid: Optional[str] = None, require_pass: bool = False,
+) -> bool:
+    if not ver or not claim_or_res:
         return False
-    if res.get("status") != "completed" or ver.get("verdict") != "PASS" or not ver.get("contract_ok"):
+    if require_pass and ver.get("verdict") != "PASS":
         return False
-    if ver.get("verifier") == res.get("member_id"):
+    if commit_oid is not None and ver.get("commit_oid") != commit_oid:
         return False
     return (
-        res.get("claim_id") == ver.get("claim_id")
-        and res.get("epoch") == ver.get("epoch")
-        and res.get("commit_oid") == ver.get("commit_oid")
+        ver.get("claim_id") == claim_or_res.get("claim_id")
+        and int(ver.get("epoch", -1)) == int(claim_or_res.get("epoch", -2))
+    )
+
+
+def _is_dep_satisfied(dep_id: str, state: Dict[str, Any]) -> bool:
+    res, ver = state["results"].get(dep_id), state["verdicts"].get(dep_id)
+    return bool(
+        res and ver and res.get("status") == "completed" and ver.get("contract_ok")
+        and ver.get("verifier") != res.get("member_id")
+        and _verdict_matches(ver, res, commit_oid=str(res.get("commit_oid") or ""), require_pass=True)
     )
 
 
@@ -1020,14 +1126,11 @@ def _member_allowed_for_task(member: Dict[str, Any], task: Dict[str, Any]) -> Tu
 
 
 def _build_quota_status(
-    team_repo: Optional[str], *, sync: bool = False, now_iso: Optional[str] = None,
+    team_repo: Optional[str], *, sync: bool = False, auto_sync: bool = False, now_iso: Optional[str] = None,
     preloaded_state: Optional[Dict[str, Any]] = None, cache_stale_override: Optional[bool] = None,
 ) -> Dict[str, Any]:
     global_policy = {"stop_dispatch_below_pct": RESERVE_FLOOR_PCT, "dispatch_paused": False}
-    raw = team_repo or os.environ.get(TEAM_REPO_ENV, "")
-    if not raw:
-        return {"global_policy": global_policy, "machines": []}
-    rp = pathlib.Path(raw).expanduser()
+    rp = _resolve_repo_arg(team_repo).expanduser()
     if not rp.exists():
         return {"global_policy": global_policy, "machines": []}
     try:
@@ -1036,26 +1139,22 @@ def _build_quota_status(
         return {"global_policy": global_policy, "machines": []}
 
     now = _now_ts(now_iso)
-    local_pol: Dict[str, Any] = {}
-    try:
-        local_pol = _load_policy(git_dir)
-    except TeamError:
-        pass
+    local_pol = _read_json_opt(_policy_path(git_dir)) or {}
     ref = str(local_pol.get("ref") or DEFAULT_REF)
-    local_withdrawn = _withdrawn_flag(git_dir).is_file()
-    local_mid = str(local_pol.get("member_id") or "")
-
+    local_withdrawn, local_mid = _withdrawn_flag(git_dir).is_file(), str(local_pol.get("member_id") or "")
     cache_stale = bool(cache_stale_override) if cache_stale_override is not None else False
     if preloaded_state is not None:
         state = preloaded_state
     else:
-        if sync and _has_origin(git_dir):
+        has_orig = _has_origin(git_dir)
+        age = _sync_age_sec(git_dir, ref) if (auto_sync and has_orig and not sync) else None
+        need_fetch = has_orig and (sync or (auto_sync and (age is None or age > DEFAULT_AUTO_SYNC_SEC)))
+        if need_fetch:
+            ft = DEFAULT_FETCH_TIMEOUT_SEC if sync else DEFAULT_AUTO_FETCH_TIMEOUT_SEC
             try:
-                with _io.file_lock(str(_local_dir(git_dir) / "team.lock"), timeout_sec=10.0):
-                    tip = _fetch_tip(git_dir, ref, timeout_sec=DEFAULT_FETCH_TIMEOUT_SEC)
-            except (TeamError, TimeoutError):
-                tip = _local_tip(git_dir, ref)
-                cache_stale = True
+                tip = _fetch_tip_locked(git_dir, ref, timeout_sec=ft, lock_timeout_sec=(10.0 if sync else ft))
+            except (TeamError, TimeoutError, OSError):
+                tip, cache_stale = _local_tip(git_dir, ref), True
         else:
             tip = _local_tip(git_dir, ref)
             if now_iso is None:
@@ -1071,72 +1170,64 @@ def _build_quota_status(
     machines: List[Dict[str, Any]] = []
     for mid in sorted(state["members"]):
         m = state["members"][mid]
-        is_self_withdrawn = local_withdrawn and mid == local_mid
-        opt_in = bool(m.get("opt_in")) and m.get("status") == "active" and not is_self_withdrawn
+        opt_in = bool(m.get("opt_in")) and m.get("status") == "active" and not (local_withdrawn and mid == local_mid)
         upd_ts = _parse_ts(m.get("updated_at"))
         is_stale = upd_ts is None or (now - upd_ts) > ttl_sec or cache_stale
         active_cnt, total_cnt = _member_task_counts(state["claims"], mid, now, skew_sec)
         out_bp = _member_outstanding_bp(state["claims"], mid, now, skew_sec)
-        cap_tasks = int(m["max_tasks"])
-        cap_conc = int(m["max_concurrent"])
-        task_blocked = total_cnt >= cap_tasks or active_cnt >= cap_conc
+        task_blocked = total_cnt >= int(m["max_tasks"]) or active_cnt >= int(m["max_concurrent"])
         m_reason = (
             "withdrawn" if not opt_in
             else ("stale_cache" if cache_stale else ("stale_member" if is_stale else (
                 "task_cap_reached" if task_blocked else None
             )))
         )
-        online = opt_in and not is_stale
         quotas_out: List[Dict[str, Any]] = []
-        best_usable = 0.0
-        best_reset: Optional[str] = None
+        best_usable, best_reset = 0.0, None
         for q in m.get("quotas") or []:
             try:
                 _, _, _, usable_bp, q_reasons = _compute_quota_bp(q, outstanding_bp=out_bp, floor_bp=floor_bp)
             except TeamError:
-                q_reasons = ["invalid_quota"]
-                usable_bp = 0
+                q_reasons, usable_bp = ["invalid_quota"], 0
             if bool(m.get("authorized_paid")):
                 q_reasons.append("paid_not_allowed")
-            raw_rst = q.get("reset_at")
+            raw_rst, exp_ts = q.get("reset_at"), _parse_ts(q.get("expires_at"))
             reset_ts = _parse_ts(raw_rst)
-            exp_ts = _parse_ts(q.get("expires_at"))
             if raw_rst is not None and (reset_ts is None or reset_ts <= now):
                 q_reasons.append("reset_passed_stale")
             if exp_ts is None or exp_ts <= now:
                 q_reasons.append("offer_expired")
-            usable_pct = round(usable_bp / 100.0, 2)
-            blocked = bool(m_reason) or bool(q_reasons)
-            shared_rem = round(RESERVE_FLOOR_PCT + usable_pct, 2) if (not blocked and usable_pct > 0) else 0.0
-            status_lbl = "exhausted" if usable_pct <= 0.0 else ("blocked" if blocked else "eligible")
+            usable_pct, blocked = round(usable_bp / 100.0, 2), bool(m_reason) or bool(q_reasons)
             m_tier = str(q.get("model_tier") or "standard")
-            pub_prov = _public_provider_label(str(q.get("provider") or "codex"), m_tier)
             quotas_out.append(
                 {
-                    "provider": pub_prov, "model_tier": m_tier, "status": status_lbl,
-                    "blocked": blocked, "remaining_pct": shared_rem,
+                    "provider": _public_provider_label(str(q.get("provider") or "codex"), m_tier),
+                    "model_tier": m_tier,
+                    "status": "exhausted" if usable_pct <= 0.0 else ("blocked" if blocked else "eligible"),
+                    "blocked": blocked,
+                    "remaining_pct": (
+                        round(RESERVE_FLOOR_PCT + usable_pct, 2) if (not blocked and usable_pct > 0) else 0.0
+                    ),
                     "reset_at": raw_rst, "updated_at": q.get("measured_at") or m.get("updated_at"),
                 }
             )
             if not blocked and usable_pct > best_usable:
-                best_usable = usable_pct
-                best_reset = raw_rst
-
+                best_usable, best_reset = usable_pct, raw_rst
         gate_blocked = bool(m_reason) or best_usable <= 0.0
-        gate_reason = m_reason or ("no_shared_quota" if best_usable <= 0.0 else None)
-        gate_rem = round(RESERVE_FLOOR_PCT + best_usable, 2) if not gate_blocked else 0.0
         machines.append(
             {
-                "id": mid, "online": online, "last_seen_at": m.get("updated_at"),
+                "id": mid, "online": opt_in and not is_stale, "last_seen_at": m.get("updated_at"),
                 "metadata": {
                     "view": "shared", "allowed_repos": list(m["allowed_repos"]),
                     "allowed_branch_prefixes": list(m["allowed_branch_prefixes"]),
-                    "active_claims": active_cnt, "max_concurrent": cap_conc,
+                    "active_claims": active_cnt, "max_concurrent": int(m["max_concurrent"]),
                 },
                 "dispatch_gate": {
-                    "blocked": gate_blocked, "reason": gate_reason,
+                    "blocked": gate_blocked,
+                    "reason": m_reason or ("no_shared_quota" if best_usable <= 0.0 else None),
                     "effective_stop_below_pct": RESERVE_FLOOR_PCT,
-                    "remaining_pct": gate_rem, "reset_at": best_reset,
+                    "remaining_pct": round(RESERVE_FLOOR_PCT + best_usable, 2) if not gate_blocked else 0.0,
+                    "reset_at": best_reset,
                 },
                 "quota_policy": {"dispatch_paused": not opt_in},
                 "quotas": quotas_out,
@@ -1150,11 +1241,10 @@ def _build_quota_status(
 # ---------------------------------------------------------------------------
 
 def cmd_init(args: argparse.Namespace) -> Dict[str, Any]:
-    rp = pathlib.Path(args.team_repo).expanduser().resolve()
+    rp = _resolve_repo_arg(args.team_repo).expanduser().resolve()
     member_id = _check_id(args.member, "member_id")
     explicit_tid = _check_id(args.team_id, "team_id") if args.team_id is not None else None
-    raw_ref = args.ref[len("refs/heads/"):] if args.ref.startswith("refs/heads/") else args.ref
-    full_ref = f"refs/heads/{_check_branch_name(raw_ref)}"
+    full_ref = f"refs/heads/{_check_branch_name(args.ref.removeprefix('refs/heads/'))}"
     if not rp.exists():
         rp.mkdir(parents=True, exist_ok=True)
         _git(None, ["init", "--bare", str(rp)], check=True)
@@ -1166,13 +1256,8 @@ def cmd_init(args: argparse.Namespace) -> Dict[str, Any]:
             or args.remote.lower().startswith(("ext::", "fd::"))
         ):
             raise TeamError("BAD_REMOTE", "unsafe remote URL or path")
-        subcmd = "set-url" if _has_origin(git_dir) else "add"
-        _git(git_dir, ["remote", subcmd, "origin", "--", args.remote], check=True)
-    prev_pol: Dict[str, Any] = {}
-    try:
-        prev_pol = _load_policy(git_dir)
-    except TeamError:
-        pass
+        _git(git_dir, ["remote", "set-url" if _has_origin(git_dir) else "add", "origin", "--", args.remote], check=True)
+    prev_pol = _read_json_opt(_policy_path(git_dir)) or {}
     repo_map = dict(prev_pol.get("repo_map") or {})
     for spec in args.repo_map or []:
         if "=" not in spec:
@@ -1181,8 +1266,7 @@ def cmd_init(args: argparse.Namespace) -> Dict[str, Any]:
         repo_map[_check_id(alias, "repo alias")] = str(pathlib.Path(path_s).expanduser().resolve())
     trusted = (
         [_check_id(x, "submitter") for x in args.trusted_submitter]
-        if args.trusted_submitter
-        else list(prev_pol.get("trusted_submitters") or [])
+        if args.trusted_submitter else list(prev_pol.get("trusted_submitters") or [])
     )
 
     def _mutate(state: Dict[str, Any]) -> Tuple[Dict[str, Optional[bytes]], Dict[str, Any]]:
@@ -1203,48 +1287,68 @@ def cmd_init(args: argparse.Namespace) -> Dict[str, Any]:
         return ({"team.json": _encode_json(team_obj, bucket="team", name="team")},
                 {"team_created": True, "team_id": eff_tid})
 
-    def _save_synced_policy(meta: Dict[str, Any]) -> None:
-        _save_policy(git_dir, {
-            "schema": TEAM_SCHEMA, "team_id": meta["team_id"], "member_id": member_id,
+    tip, meta = _transact(
+        git_dir, full_ref, _mutate, "swarm-team: init",
+        on_commit=lambda m: _save_policy(git_dir, {
+            "schema": TEAM_SCHEMA, "team_id": m["team_id"], "member_id": member_id,
             "ref": full_ref, "repo_map": repo_map, "trusted_submitters": trusted,
-        })
+        }),
+    )
+    return {"ok": True, "team_repo": str(rp), "member_id": member_id, "tip": tip,
+            "join_command": _render_join_command(args.remote), **meta}
 
-    tip, meta = _transact(git_dir, full_ref, _mutate, "swarm-team: init", on_commit=_save_synced_policy)
-    return {"ok": True, "team_repo": str(rp), "member_id": member_id, "tip": tip, **meta}
 
-
-def cmd_advertise(args: argparse.Namespace) -> Dict[str, Any]:
+def _parse_adv_opts(args: argparse.Namespace, *, default_prefix: Optional[str] = None) -> Dict[str, Any]:
     if not args.opt_in:
         raise TeamError("OPT_IN_REQUIRED", "explicit --opt-in required (use withdraw to revoke)", 3)
     if args.authorized_paid:
         raise TeamError("PAID_FORBIDDEN", "team federation forbids authorized_paid metered pools", 3)
-    git_dir = _resolve_git_dir(_resolve_repo_arg(args.team_repo))
-    pol = _load_policy(git_dir)
-    mid = _check_id(args.member or pol.get("member_id"), "member_id")
-    ref = str(pol.get("ref") or DEFAULT_REF)
+    raw_prefs = list(args.allowed_branch_prefix or []) or ([default_prefix] if default_prefix else [])
     allowed_repos = sorted({_check_id(r, "allowed_repo") for r in (args.allowed_repo or [])})
-    prefixes = sorted({_check_branch_prefix(p) for p in (args.allowed_branch_prefix or [])})
+    prefixes = sorted({_check_branch_prefix(p) for p in raw_prefs})
     if not allowed_repos or not prefixes:
         raise TeamError("EMPTY_ALLOWLIST", "at least one --allowed-repo and --allowed-branch-prefix required", 2)
     eff_res_bp = max(RESERVE_FLOOR_BP, _to_bp(args.reserve_pct, "reserve_pct", mode="ceil"))
-    rem_bp_in = _to_bp(args.remaining_pct, "remaining_pct", mode="floor")
     max_c_bp = _to_bp(args.max_contribution_pct, "max_contribution_pct", mode="floor")
-    init_contrib_bp = (
-        _to_bp(args.contributed_pct, "contributed_pct", mode="ceil")
-        if args.contributed_pct is not None
-        else None
-    )
+    if args.auto_quota and args.remaining_pct is not None:
+        raise TeamError("BAD_INPUT", "pass either --auto-quota or --remaining-pct, not both", 2)
+    if args.auto_pool and not args.auto_quota:
+        raise TeamError("BAD_INPUT", "--auto-pool requires --auto-quota", 2)
+    if args.auto_quota:
+        rem_pct, auto_rst, auto_prov, auto_tier, picked_id = _probe_local_quota(
+            args.auto_pool, reserve_pct=eff_res_bp / 100.0, now_iso=args.now,
+        )
+        quota_src, raw_rst = f"auto:{picked_id}", args.reset_at if args.reset_at is not None else auto_rst
+        prov, tier = _check_id(args.provider or auto_prov, "provider"), args.model_tier or auto_tier
+    elif args.remaining_pct is not None:
+        rem_pct, quota_src, raw_rst = args.remaining_pct, "manual", args.reset_at
+        prov, tier = _check_id(args.provider or "codex", "provider"), args.model_tier or "flagship"
+    else:
+        raise TeamError("BAD_INPUT", "pass --auto-quota or --remaining-pct <N>", 2)
+    if tier not in _MODEL_TIERS:
+        raise TeamError("BAD_TIER", f"invalid model_tier: {tier}")
     norm_rst: Optional[str] = None
-    if args.reset_at is not None:
-        parsed_rst = _parse_ts(args.reset_at)
+    if raw_rst is not None:
+        parsed_rst = _parse_ts(raw_rst)
         if parsed_rst is None:
             raise TeamError("BAD_TIMESTAMP", "invalid --reset-at timestamp")
         norm_rst = _fmt_iso(parsed_rst)
-    ttl_min = max(5, min(1440, int(args.ttl_min)))
-    tier = args.model_tier
-    if tier not in _MODEL_TIERS:
-        raise TeamError("BAD_TIER", f"invalid model_tier: {tier}")
-    prov = _check_id(args.provider, "provider")
+    return {
+        "allowed_repos": allowed_repos, "prefixes": prefixes, "eff_res_bp": eff_res_bp,
+        "rem_bp_in": _to_bp(rem_pct, "remaining_pct", mode="floor"), "max_c_bp": max_c_bp,
+        "init_contrib_bp": (
+            _to_bp(args.contributed_pct, "contributed_pct", mode="ceil") if args.contributed_pct is not None else None
+        ),
+        "norm_rst": norm_rst, "ttl_min": max(5, min(1440, int(args.ttl_min))),
+        "prov": prov, "tier": tier, "quota_src": quota_src,
+    }
+
+
+def cmd_advertise(
+    args: argparse.Namespace, *, parsed_opts: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    opts = parsed_opts or _parse_adv_opts(args)
+    git_dir, pol, mid, ref = _resolve_ctx(args.team_repo, args.member)
     adv_started_ns = time.time_ns()
 
     def _mutate(state: Dict[str, Any]) -> Tuple[Dict[str, Optional[bytes]], Dict[str, Any]]:
@@ -1254,53 +1358,45 @@ def cmd_advertise(args: argparse.Namespace) -> Dict[str, Any]:
         now = _now_ts(args.now)
         floor_bp, _, skew_sec, _ = _team_policy_params(state)
         prev = state["members"].get(mid) or {}
-        next_epoch = int(prev.get("epoch", 0)) + 1
-        prev_qs = prev.get("quotas") or []
-        prev_q = prev_qs[0] if prev_qs and isinstance(prev_qs[0], dict) else {}
-        prev_contrib_bp = _to_bp(prev_q.get("contributed_pct", 0.0), "contributed_pct", mode="ceil") if prev_q else 0
+        prev_q = next((q for q in (prev.get("quotas") or []) if isinstance(q, dict)), {})
+        prev_c_bp = _to_bp(prev_q.get("contributed_pct", 0.0), "contributed_pct", mode="ceil") if prev_q else 0
         prev_rst = _parse_ts(prev_q.get("reset_at"))
-        eff_rst = norm_rst if norm_rst is not None else prev_q.get("reset_at")
+        eff_rst = opts["norm_rst"] if opts["norm_rst"] is not None else prev_q.get("reset_at")
         new_rst = _parse_ts(eff_rst)
         # Prevent two-step reset bypass: while contributed_pct > 0 and window active, cannot move reset earlier.
-        if prev_contrib_bp > 0 and prev_rst is not None and now < prev_rst:
-            if new_rst is None or new_rst < prev_rst:
-                raise TeamError("NO_RESET_FOREVER", "cannot pull reset_at earlier during active contribution window", 3)
-        if init_contrib_bp is None:
-            final_contrib_bp = prev_contrib_bp
-        elif init_contrib_bp < prev_contrib_bp:
-            if prev_rst is None or new_rst is None or now < prev_rst or new_rst <= prev_rst:
-                raise TeamError(
-                    "NO_RESET_FOREVER",
-                    "cannot lower contributed_pct before prior reset expires with a later window", 3,
-                )
-            final_contrib_bp = init_contrib_bp
-        else:
-            final_contrib_bp = init_contrib_bp
+        if prev_c_bp > 0 and prev_rst is not None and now < prev_rst and (new_rst is None or new_rst < prev_rst):
+            raise TeamError("NO_RESET_FOREVER", "cannot pull reset_at earlier during active contribution window", 3)
+        init_c = opts["init_contrib_bp"]
+        if init_c is not None and init_c < prev_c_bp and (
+            prev_rst is None or new_rst is None or now < prev_rst or new_rst <= prev_rst
+        ):
+            raise TeamError(
+                "NO_RESET_FOREVER", "cannot lower contributed_pct before prior reset expires with a later window", 3,
+            )
         q_obj = {
-            "provider": prov, "model_tier": tier,
-            "remaining_pct": rem_bp_in / 100.0,
-            "reserve_pct": max(eff_res_bp, floor_bp) / 100.0,
-            "max_contribution_pct": max_c_bp / 100.0,
-            "contributed_pct": final_contrib_bp / 100.0,
+            "provider": opts["prov"], "model_tier": opts["tier"],
+            "remaining_pct": opts["rem_bp_in"] / 100.0,
+            "reserve_pct": max(opts["eff_res_bp"], floor_bp) / 100.0,
+            "max_contribution_pct": opts["max_c_bp"] / 100.0,
+            "contributed_pct": (prev_c_bp if init_c is None else init_c) / 100.0,
             "reset_at": eff_rst, "measured_at": _fmt_iso(now),
-            "expires_at": _fmt_iso(now + ttl_min * 60),
+            "expires_at": _fmt_iso(now + opts["ttl_min"] * 60),
             "is_metered_paid": False, "authorized_paid": False,
         }
         member_obj = {
-            "schema": TEAM_SCHEMA, "member_id": mid, "epoch": next_epoch,
-            "opt_in": True, "status": "active", "authorized_paid": False,
-            "updated_at": _fmt_iso(now),
-            "max_tasks": max(1, int(args.max_tasks)),
-            "max_concurrent": max(1, int(args.max_concurrent)),
-            "allowed_repos": allowed_repos, "allowed_branch_prefixes": prefixes,
-            "quotas": [q_obj],
+            "schema": TEAM_SCHEMA, "member_id": mid, "epoch": int(prev.get("epoch", 0)) + 1,
+            "opt_in": True, "status": "active", "authorized_paid": False, "updated_at": _fmt_iso(now),
+            "max_tasks": max(1, int(args.max_tasks)), "max_concurrent": max(1, int(args.max_concurrent)),
+            "allowed_repos": opts["allowed_repos"], "allowed_branch_prefixes": opts["prefixes"], "quotas": [q_obj],
         }
-        out_bp = _member_outstanding_bp(state["claims"], mid, now, skew_sec)
-        _, _, _, usable_bp, q_reasons = _compute_quota_bp(q_obj, outstanding_bp=out_bp, floor_bp=floor_bp)
+        _, _, _, usable_bp, q_reasons = _compute_quota_bp(
+            q_obj, outstanding_bp=_member_outstanding_bp(state["claims"], mid, now, skew_sec), floor_bp=floor_bp,
+        )
         return (
             {f"members/{mid}.json": _encode_json(member_obj, bucket="members", name=mid)},
             {
-                "member_id": mid, "epoch": next_epoch,
+                "member_id": mid, "epoch": member_obj["epoch"], "provider": opts["prov"],
+                "remaining_pct": q_obj["remaining_pct"], "quota_source": opts["quota_src"],
                 "effective_reserve_pct": q_obj["reserve_pct"],
                 "usable_shared_pct": round(usable_bp / 100.0, 2), "reasons": q_reasons,
             },
@@ -1308,22 +1404,25 @@ def cmd_advertise(args: argparse.Namespace) -> Dict[str, Any]:
 
     def _clear_withdrawn(_meta: Any) -> None:
         wflag = _withdrawn_flag(git_dir)
-        if wflag.exists() and mid == pol.get("member_id"):
-            try:
-                if wflag.stat().st_mtime_ns <= adv_started_ns:
-                    wflag.unlink()
-            except OSError:
-                pass
+        if wflag.exists() and mid == pol.get("member_id") and wflag.stat().st_mtime_ns <= adv_started_ns:
+            _unlink_quiet(wflag)
 
     tip, meta = _transact(git_dir, ref, _mutate, f"swarm-team: advertise {mid}", on_commit=_clear_withdrawn)
     return {"ok": True, "tip": tip, **meta}
 
 
+def cmd_join(args: argparse.Namespace) -> Dict[str, Any]:
+    opts = _parse_adv_opts(args, default_prefix="team/")
+    init_res = cmd_init(args)
+    adv_res = cmd_advertise(args, parsed_opts=opts)
+    return {
+        **adv_res, "team_repo": init_res["team_repo"], "team_id": init_res["team_id"],
+        "team_created": init_res["team_created"], "join_command": init_res["join_command"],
+    }
+
+
 def cmd_withdraw(args: argparse.Namespace) -> Dict[str, Any]:
-    git_dir = _resolve_git_dir(_resolve_repo_arg(args.team_repo))
-    pol = _load_policy(git_dir)
-    mid = _check_id(args.member or pol.get("member_id"), "member_id")
-    ref = str(pol.get("ref") or DEFAULT_REF)
+    git_dir, pol, mid, ref = _resolve_ctx(args.team_repo, args.member)
     if mid == pol.get("member_id"):
         _io.atomic_write_text_durable(str(_withdrawn_flag(git_dir)), _fmt_iso(_now_ts(args.now)) + "\n", mode=0o600)
     release_inflight = args.in_flight == "release"
@@ -1331,19 +1430,16 @@ def cmd_withdraw(args: argparse.Namespace) -> Dict[str, Any]:
     def _mutate(state: Dict[str, Any]) -> Tuple[Dict[str, Optional[bytes]], Dict[str, Any]]:
         now = _now_ts(args.now)
         prev = state["members"].get(mid) or {}
-        next_epoch = int(prev.get("epoch", 0)) + 1
         member_obj = {
-            "schema": TEAM_SCHEMA, "member_id": mid, "epoch": next_epoch,
-            "opt_in": False, "status": "withdrawn", "authorized_paid": False,
-            "updated_at": _fmt_iso(now), "max_tasks": int(prev.get("max_tasks", 0)),
-            "max_concurrent": 0, "allowed_repos": [], "allowed_branch_prefixes": [],
-            "quotas": list(prev.get("quotas") or []),
+            "schema": TEAM_SCHEMA, "member_id": mid, "epoch": int(prev.get("epoch", 0)) + 1,
+            "opt_in": False, "status": "withdrawn", "authorized_paid": False, "updated_at": _fmt_iso(now),
+            "max_tasks": int(prev.get("max_tasks", 0)), "max_concurrent": 0,
+            "allowed_repos": [], "allowed_branch_prefixes": [], "quotas": list(prev.get("quotas") or []),
         }
         updates: Dict[str, Optional[bytes]] = {
             f"members/{mid}.json": _encode_json(member_obj, bucket="members", name=mid)
         }
-        released: List[str] = []
-        kept: List[str] = []
+        released, kept = [], []
         for tid, claim in sorted(state["claims"].items()):
             if claim.get("member_id") == mid and claim.get("state") == "active":
                 if release_inflight:
@@ -1352,7 +1448,7 @@ def cmd_withdraw(args: argparse.Namespace) -> Dict[str, Any]:
                     released.append(tid)
                 else:
                     kept.append(tid)
-        return (updates, {"epoch": next_epoch, "released_tasks": released, "kept_tasks": kept})
+        return (updates, {"epoch": member_obj["epoch"], "released_tasks": released, "kept_tasks": kept})
 
     try:
         tip, meta = _transact(git_dir, ref, _mutate, f"swarm-team: withdraw {mid}")
@@ -1427,10 +1523,7 @@ def _validate_task_dict(raw: Dict[str, Any], default_submitter: str, now_iso: st
 
 
 def cmd_submit(args: argparse.Namespace) -> Dict[str, Any]:
-    git_dir = _resolve_git_dir(_resolve_repo_arg(args.team_repo))
-    pol = _load_policy(git_dir)
-    submitter = _check_id(args.submitter or pol.get("member_id"), "submitter")
-    ref = str(pol.get("ref") or DEFAULT_REF)
+    git_dir, _, submitter, ref = _resolve_ctx(args.team_repo, args.submitter, key="submitter")
     now_iso = _fmt_iso(_now_ts(args.now))
     batch: List[Dict[str, Any]] = []
     if args.tasks:
@@ -1640,10 +1733,7 @@ def _evaluate_claim_candidate(
 
 
 def cmd_claim(args: argparse.Namespace) -> Dict[str, Any]:
-    git_dir = _resolve_git_dir(_resolve_repo_arg(args.team_repo))
-    pol = _load_policy(git_dir)
-    mid = _check_id(args.member or pol.get("member_id"), "member_id")
-    ref = str(pol.get("ref") or DEFAULT_REF)
+    git_dir, pol, mid, ref = _resolve_ctx(args.team_repo, args.member)
     trusted = set(pol.get("trusted_submitters") or [])
     target_tid: Optional[str] = None if args.next else _check_id(args.task_id, "task_id")
     base_oid: Optional[str] = None
@@ -1705,12 +1795,7 @@ def cmd_claim(args: argparse.Namespace) -> Dict[str, Any]:
 
     def _unlink_pending(tids: Sequence[str]) -> None:
         for ptid in tids:
-            pp = _receipt_path(git_dir, ptid, pending=True)
-            try:
-                if pp.exists():
-                    pp.unlink()
-            except OSError:
-                pass
+            _unlink_quiet(_receipt_path(git_dir, ptid, pending=True))
 
     def _pre_push(meta: Dict[str, Any]) -> None:
         _check_not_withdrawn()
@@ -1738,13 +1823,9 @@ def cmd_claim(args: argparse.Namespace) -> Dict[str, Any]:
 
 
 def cmd_release(args: argparse.Namespace) -> Dict[str, Any]:
-    git_dir = _resolve_git_dir(_resolve_repo_arg(args.team_repo))
-    pol = _load_policy(git_dir)
-    mid = _check_id(args.member or pol.get("member_id"), "member_id")
+    git_dir, _, mid, ref = _resolve_ctx(args.team_repo, args.member)
     tid = _check_id(args.task_id, "task_id")
-    ref = str(pol.get("ref") or DEFAULT_REF)
-    rec = _read_receipt(git_dir, tid)
-    claim_id = args.claim_id or (rec or {}).get("claim_id")
+    claim_id = args.claim_id or (_read_receipt(git_dir, tid) or {}).get("claim_id")
 
     def _mutate(state: Dict[str, Any]) -> Tuple[Dict[str, Optional[bytes]], Dict[str, Any]]:
         now_iso = _fmt_iso(_now_ts(args.now))
@@ -1895,11 +1976,8 @@ def _verify_commit_in_repo(
 
 
 def cmd_complete(args: argparse.Namespace) -> Dict[str, Any]:
-    git_dir = _resolve_git_dir(_resolve_repo_arg(args.team_repo))
-    pol = _load_policy(git_dir)
-    mid = _check_id(args.member or pol.get("member_id"), "member_id")
+    git_dir, _, mid, ref = _resolve_ctx(args.team_repo, args.member)
     tid = _check_id(args.task_id, "task_id")
-    ref = str(pol.get("ref") or DEFAULT_REF)
     rec = _read_receipt(git_dir, tid)
     claim_id = args.claim_id or (rec or {}).get("claim_id")
     if not claim_id or not _TOKEN_RE.match(str(claim_id)):
@@ -1911,16 +1989,13 @@ def cmd_complete(args: argparse.Namespace) -> Dict[str, Any]:
     if not _HEX_RE.match(commit_oid):
         raise TeamError("BAD_OID", "commit must be a full hex SHA", 2)
     explicit_used_bp = _to_bp(args.used_pct, "used_pct", mode="ceil") if args.used_pct is not None else None
-    summary = _check_clean_str(args.summary or f"Completed {tid}", "summary", max_len=240)
-    status = args.status
+    summary, status = _check_clean_str(args.summary or f"Completed {tid}", "summary", max_len=240), args.status
 
     # Pre-run optional local verification outside team.lock so slow checkouts never starve withdraw.
     local_check: Optional[Tuple[str, bool, List[str], int, str, str]] = None
     if args.repo_dir:
-        tip_pre = _local_tip(git_dir, ref)
-        st_pre = _load_state(git_dir, tip_pre)
-        t_pre = st_pre["tasks"].get(tid)
-        c_pre = st_pre["claims"].get(tid)
+        st_pre = _load_state(git_dir, _local_tip(git_dir, ref))
+        t_pre, c_pre = st_pre["tasks"].get(tid), st_pre["claims"].get(tid)
         if t_pre and c_pre:
             local_check = _verify_commit_in_repo(
                 pathlib.Path(args.repo_dir).expanduser().resolve(), t_pre, commit_oid,
@@ -1929,35 +2004,26 @@ def cmd_complete(args: argparse.Namespace) -> Dict[str, Any]:
 
     def _mutate(state: Dict[str, Any]) -> Tuple[Dict[str, Optional[bytes]], Dict[str, Any]]:
         now = _now_ts(args.now)
-        now_iso = _fmt_iso(now)
-        claim = state["claims"].get(tid)
-        task = state["tasks"].get(tid)
+        now_iso, claim, task = _fmt_iso(now), state["claims"].get(tid), state["tasks"].get(tid)
         if not task or not claim:
             raise TeamError("TASK_OR_CLAIM_MISSING", f"missing task or claim for {tid}", 3)
         used_bp = explicit_used_bp if explicit_used_bp is not None else int(claim["reserved_bp"])
         prev_res = state["results"].get(tid)
         if (
-            prev_res
-            and prev_res.get("claim_id") == claim_id
-            and int(prev_res.get("epoch", -1)) == int(epoch)
-            and prev_res.get("commit_oid") == commit_oid
-            and prev_res.get("member_id") == mid
-            and prev_res.get("status") == status
-            and prev_res.get("used_pct") == (used_bp / 100.0)
+            prev_res and prev_res.get("claim_id") == claim_id and int(prev_res.get("epoch", -1)) == int(epoch)
+            and prev_res.get("commit_oid") == commit_oid and prev_res.get("member_id") == mid
+            and prev_res.get("status") == status and prev_res.get("used_pct") == (used_bp / 100.0)
             and claim.get("claim_id") == claim_id
         ):
             return ({}, {"result": prev_res, "idempotent": True})
-        exp_ts = _parse_ts(claim.get("expires_at")) or 0.0
         if (
-            claim.get("state") != "active"
-            or claim.get("member_id") != mid
-            or claim.get("claim_id") != claim_id
-            or int(claim["epoch"]) != int(epoch)
-            or now > exp_ts
+            claim.get("state") != "active" or claim.get("member_id") != mid or claim.get("claim_id") != claim_id
+            or int(claim["epoch"]) != int(epoch) or now > (_parse_ts(claim.get("expires_at")) or 0.0)
         ):
             raise TeamError("LEASE_LOST", f"fencing or expiry mismatch for {tid}", 3)
-        scope_verdict, contract_ok, changed_files, total_ch = ("UNVERIFIED", False, [], 0)
-        pinned_base = claim.get("base_oid") or ""
+        scope_verdict, contract_ok, changed_files, total_ch, pinned_base = (
+            "UNVERIFIED", False, [], 0, claim.get("base_oid") or "",
+        )
         if args.repo_dir:
             chk = local_check or _verify_commit_in_repo(
                 pathlib.Path(args.repo_dir).expanduser().resolve(), task, commit_oid,
@@ -1966,10 +2032,11 @@ def cmd_complete(args: argparse.Namespace) -> Dict[str, Any]:
             scope_verdict, contract_ok, changed_files, total_ch, reason, pinned_base = chk
             if status == "completed" and scope_verdict == "BLOCK":
                 raise TeamError("VERIFY_BLOCKED", f"local completion check blocked: {reason}", 3)
-        if status == "completed":
-            new_claim = dict(claim, state="done", completed_at=now_iso, used_pct=used_bp / 100.0)
-        else:
-            new_claim = dict(claim, state="released", released_at=now_iso, used_pct=used_bp / 100.0)
+        time_key = "completed_at" if status == "completed" else "released_at"
+        new_claim = dict(
+            claim, state=("done" if status == "completed" else "released"),
+            used_pct=used_bp / 100.0, **{time_key: now_iso},
+        )
         res_obj: Dict[str, Any] = {
             "schema": TEAM_SCHEMA, "task_id": tid, "claim_id": claim_id, "epoch": int(epoch),
             "member_id": mid, "branch": str(claim["branch"]), "commit_oid": commit_oid,
@@ -1993,20 +2060,12 @@ def cmd_complete(args: argparse.Namespace) -> Dict[str, Any]:
 
 
 def cmd_verify(args: argparse.Namespace) -> Dict[str, Any]:
-    git_dir = _resolve_git_dir(_resolve_repo_arg(args.team_repo))
-    pol = _load_policy(git_dir)
-    verifier = _check_id(args.verifier or pol.get("member_id"), "verifier")
-    tid = _check_id(args.task_id, "task_id")
-    ref = str(pol.get("ref") or DEFAULT_REF)
-    repo_dir = pathlib.Path(args.repo_dir).expanduser().resolve()
-
-    # Fetch and run verification ONCE outside the CAS write lock to prevent lock starvation.
-    with _io.file_lock(str(_local_dir(git_dir) / "team.lock"), timeout_sec=10.0):
-        pre_tip = _fetch_tip(git_dir, ref)
+    git_dir, _, verifier, ref = _resolve_ctx(args.team_repo, args.verifier, key="verifier")
+    tid, repo_dir = _check_id(args.task_id, "task_id"), pathlib.Path(args.repo_dir).expanduser().resolve()
+    # Fetch and run verification outside the CAS write lock to prevent lock starvation.
+    pre_tip = _fetch_tip_locked(git_dir, ref)
     pre_state = _load_state(git_dir, pre_tip)
-    task = pre_state["tasks"].get(tid)
-    res = pre_state["results"].get(tid)
-    claim = pre_state["claims"].get(tid)
+    task, res, claim = pre_state["tasks"].get(tid), pre_state["results"].get(tid), pre_state["claims"].get(tid)
     if not task or not res or not claim:
         raise TeamError("MISSING_RESULT", f"missing task, claim, or result for {tid}", 3)
     if res.get("claim_id") != claim.get("claim_id") or int(res["epoch"]) != int(claim["epoch"]):
@@ -2014,12 +2073,7 @@ def cmd_verify(args: argparse.Namespace) -> Dict[str, Any]:
     if verifier == claim.get("member_id"):
         raise TeamError("SELF_VERIFY_FORBIDDEN", "claimant cannot verify their own result", 3)
     prev_v = pre_state["verdicts"].get(tid)
-    if (
-        prev_v and prev_v.get("verdict") == "PASS"
-        and prev_v.get("claim_id") == res.get("claim_id")
-        and int(prev_v["epoch"]) == int(res["epoch"])
-        and prev_v.get("commit_oid") == res.get("commit_oid")
-    ):
+    if _verdict_matches(prev_v, res, commit_oid=str(res["commit_oid"]), require_pass=True):
         return {"ok": True, "tip": pre_tip, "verdict": prev_v, "idempotent": True}
     if res.get("status") != "completed":
         verdict, contract_ok, safe_changed, total_ch, safe_reason, base_oid = (
@@ -2034,30 +2088,20 @@ def cmd_verify(args: argparse.Namespace) -> Dict[str, Any]:
     target_cid, target_ep, target_oid = str(res["claim_id"]), int(res["epoch"]), str(res["commit_oid"])
 
     def _mutate(state: Dict[str, Any]) -> Tuple[Dict[str, Optional[bytes]], Dict[str, Any]]:
-        now_iso = _fmt_iso(_now_ts(args.now))
-        cur_r = state["results"].get(tid)
-        cur_c = state["claims"].get(tid)
+        cur_r, cur_c = state["results"].get(tid), state["claims"].get(tid)
         if (
-            not cur_r or not cur_c
-            or cur_r.get("claim_id") != target_cid
-            or int(cur_r["epoch"]) != target_ep
-            or cur_r.get("commit_oid") != target_oid
-            or cur_c.get("claim_id") != target_cid
+            not cur_r or not cur_c or cur_r.get("claim_id") != target_cid or int(cur_r["epoch"]) != target_ep
+            or cur_r.get("commit_oid") != target_oid or cur_c.get("claim_id") != target_cid
         ):
             raise TeamError("FENCED", "result changed during verification; rerun verify", 3)
         cur_v = state["verdicts"].get(tid)
-        if (
-            cur_v and cur_v.get("verdict") == "PASS"
-            and cur_v.get("claim_id") == target_cid
-            and int(cur_v["epoch"]) == target_ep
-            and cur_v.get("commit_oid") == target_oid
-        ):
+        if _verdict_matches(cur_v, cur_r, commit_oid=target_oid, require_pass=True):
             return ({}, {"verdict": cur_v, "idempotent": True})
         ver_obj: Dict[str, Any] = {
             "schema": TEAM_SCHEMA, "task_id": tid, "claim_id": target_cid, "epoch": target_ep,
             "commit_oid": target_oid, "verifier": verifier, "verdict": verdict,
             "contract_ok": contract_ok, "changed_files": safe_changed,
-            "changed_files_total": total_ch, "verified_at": now_iso, "reason": safe_reason,
+            "changed_files_total": total_ch, "verified_at": _fmt_iso(_now_ts(args.now)), "reason": safe_reason,
         }
         if base_oid:
             ver_obj["base_oid"] = base_oid
@@ -2069,21 +2113,12 @@ def cmd_verify(args: argparse.Namespace) -> Dict[str, Any]:
 
 
 def cmd_status(args: argparse.Namespace) -> Dict[str, Any]:
-    git_dir = _resolve_git_dir(_resolve_repo_arg(args.team_repo))
-    pol = _load_policy(git_dir)
-    ref = str(pol.get("ref") or DEFAULT_REF)
-    cache_stale = False
-    if args.sync:
-        with _io.file_lock(str(_local_dir(git_dir) / "team.lock"), timeout_sec=10.0):
-            tip = _fetch_tip(git_dir, ref)
-    else:
-        tip = _local_tip(git_dir, ref)
-        if args.now is None:
-            cache_stale = _is_sync_cache_stale(git_dir, ref, tip)
+    git_dir, _, _, ref = _resolve_ctx(args.team_repo)
+    tip = _fetch_tip_locked(git_dir, ref) if args.sync else _local_tip(git_dir, ref)
+    cache_stale = False if (args.sync or args.now is not None) else _is_sync_cache_stale(git_dir, ref, tip)
     state = _load_state(git_dir, tip)
     qstat = _build_quota_status(
-        str(args.team_repo or os.environ.get(TEAM_REPO_ENV, "")),
-        sync=False, now_iso=args.now, preloaded_state=state, cache_stale_override=cache_stale,
+        args.team_repo, sync=False, now_iso=args.now, preloaded_state=state, cache_stale_override=cache_stale,
     )
     return {
         "ok": True, "schema_version": "swarm-it.team-status.v1", "tip": tip,
@@ -2127,32 +2162,36 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="swarm_it_team.py", description="Git-based opt-in team federation for swarm-it.")
     sub = p.add_subparsers(dest="cmd", required=True)
     req, flg, app = {"required": True}, {"action": "store_true"}, {"action": "append"}
+    init_opts = (
+        ("--team-repo", {}), ("--member", req), ("--team-id", {"default": None}),
+        ("--ref", {"default": "main"}), ("--remote", {"default": None}),
+        ("--repo-map", app), ("--trusted-submitter", app),
+    )
+    adv_opts = (
+        ("--opt-in", flg), ("--authorized-paid", flg), ("--auto-quota", flg), ("--auto-pool", {}),
+        ("--provider", {"default": None}), ("--model-tier", {"default": None, "choices": sorted(_MODEL_TIERS)}),
+        ("--remaining-pct", {"type": float, "default": None}),
+        ("--reserve-pct", {"type": float, "default": RESERVE_FLOOR_PCT}),
+        ("--max-contribution-pct", {"type": float, "required": True}),
+        ("--contributed-pct", {"type": float, "default": None}),
+        ("--max-tasks", {"type": int, "default": DEFAULT_MAX_TASKS}),
+        ("--max-concurrent", {"type": int, "default": DEFAULT_MAX_CONCURRENT}),
+        ("--allowed-repo", {**app, "required": True}), ("--reset-at", {}),
+        ("--ttl-min", {"type": int, "default": 360}), ("--now", {}),
+    )
     specs: Tuple[Tuple[str, str, Tuple[Tuple[str, Dict[str, Any]], ...]], ...] = (
-        ("init", "Initialize or join a Git team coordination repo.", (
-            ("--team-repo", req), ("--member", req), ("--team-id", {"default": None}),
-            ("--ref", {"default": "main"}), ("--remote", {"default": None}),
-            ("--repo-map", app), ("--trusted-submitter", app),
-        )),
-        ("advertise", "Opt in and publish expiring shared quota offer.", (
-            ("--team-repo", {}), ("--member", {}), ("--opt-in", flg), ("--authorized-paid", flg),
-            ("--provider", {"default": "codex"}),
-            ("--model-tier", {"default": "flagship", "choices": sorted(_MODEL_TIERS)}),
-            ("--remaining-pct", {"type": float, "required": True}),
-            ("--reserve-pct", {"type": float, "default": RESERVE_FLOOR_PCT}),
-            ("--max-contribution-pct", {"type": float, "required": True}),
-            ("--contributed-pct", {"type": float, "default": None}),
-            ("--max-tasks", {"type": int, "default": DEFAULT_MAX_TASKS}),
-            ("--max-concurrent", {"type": int, "default": DEFAULT_MAX_CONCURRENT}),
-            ("--allowed-repo", {**app, "required": True}),
-            ("--allowed-branch-prefix", {**app, "required": True}),
-            ("--reset-at", {}), ("--ttl-min", {"type": int, "default": 360}), ("--now", {}),
-        )),
+        ("init", "Initialize or join a Git team coordination repo.", init_opts),
+        ("join", "One-step init + opt-in advertise (defaults prefix to team/).",
+         (*init_opts, *adv_opts, ("--allowed-branch-prefix", app))),
+        ("advertise", "Opt in and publish expiring shared quota offer.",
+         (("--team-repo", {}), ("--member", {}), *adv_opts, ("--allowed-branch-prefix", {**app, "required": True}))),
         ("withdraw", "Immediately revoke shared availability.", (
             ("--team-repo", {}), ("--member", {}),
             ("--in-flight", {"choices": ("keep", "release"), "default": "keep"}), ("--now", {}),
         )),
         ("quota", "SWARM_IT_REMOTE_CLI quota adapter.", (
-            ("action", {"choices": ("status",)}), ("--team-repo", {}), ("--sync", flg), ("--now", {}),
+            ("action", {"choices": ("status",)}), ("--team-repo", {}),
+            ("--sync", flg), ("--no-sync", flg), ("--now", {}),
         )),
         ("submit", "Submit immutable task(s) with DAG and scope checks.", (
             ("--team-repo", {}), ("--submitter", {}), ("--tasks", {}), ("--task-id", {}),
@@ -2202,10 +2241,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.cmd == "quota":
-            print(json.dumps(_build_quota_status(args.team_repo, sync=args.sync, now_iso=args.now), indent=2))
+            res = _build_quota_status(
+                args.team_repo, sync=(args.sync and not args.no_sync),
+                auto_sync=(not args.sync and not args.no_sync), now_iso=args.now,
+            )
+            print(json.dumps(res, indent=2))
             return 0
         handlers = {
-            "init": cmd_init, "advertise": cmd_advertise, "withdraw": cmd_withdraw,
+            "init": cmd_init, "join": cmd_join, "advertise": cmd_advertise, "withdraw": cmd_withdraw,
             "submit": cmd_submit, "claim": cmd_claim, "release": cmd_release,
             "complete": cmd_complete, "verify": cmd_verify, "status": cmd_status,
         }

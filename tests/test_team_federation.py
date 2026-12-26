@@ -135,12 +135,14 @@ class TestTeamFederationUnit(unittest.TestCase):
             sit._io.loads_json_strict('{"a": 1, "a": 2}')
 
     def test_unset_team_repo_returns_empty_machines(self) -> None:
-        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-        env.pop("SWARM_IT_TEAM_REPO", None)
-        proc = subprocess.run(
-            [sys.executable, "-B", str(TEAM_SCRIPT), "quota", "status"],
-            capture_output=True, text=True, env=env, check=False,
-        )
+        with tempfile.TemporaryDirectory(prefix="swarm-team-empty-") as tmp:
+            env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", SWARM_IT_HOME=tmp)
+            env.pop("SWARM_IT_TEAM_REPO", None)
+            env.pop("XDG_DATA_HOME", None)
+            proc = subprocess.run(
+                [sys.executable, "-B", str(TEAM_SCRIPT), "quota", "status"],
+                capture_output=True, text=True, env=env, check=False,
+            )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)
         self.assertEqual(data["machines"], [])
@@ -857,6 +859,228 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         )
         self.assertEqual(rc_vh, 4)
         self.assertIn("git fetch origin", err_vh)
+
+    def _write_fake_telemetry(
+        self, home_dir: pathlib.Path, *, codex_used: float | None = None,
+        codex_reset: str | None = None, claude_util: float | None = None,
+        claude_reset: str | None = None,
+    ) -> None:
+        if codex_used is not None:
+            cdir = home_dir / ".codex" / "sessions" / "2026"
+            cdir.mkdir(parents=True, exist_ok=True)
+            evt = {
+                "timestamp": self.now,
+                "payload": {
+                    "type": "token_count",
+                    "rate_limits": {
+                        "primary": {
+                            "used_percent": codex_used,
+                            "resets_at": codex_reset or self.future_reset,
+                            "window_minutes": 300,
+                        }
+                    },
+                },
+            }
+            (cdir / "rollout.jsonl").write_text(json.dumps(evt) + "\n", encoding="utf-8")
+        if claude_util is not None:
+            ldir = home_dir / ".claude" / "projects" / "demo"
+            ldir.mkdir(parents=True, exist_ok=True)
+            evt = {
+                "type": "rate_limit_event",
+                "timestamp": self.now,
+                "rate_limit_info": {
+                    "status": "ok",
+                    "utilization": claude_util,
+                    "resetsAt": claude_reset or self.future_reset,
+                },
+            }
+            (ldir / "session.jsonl").write_text(json.dumps(evt) + "\n", encoding="utf-8")
+
+    def test_low_friction_xdg_default_and_join_command(self) -> None:
+        xdg_home = self.root / "xdg-data"
+        env_xdg = {"XDG_DATA_HOME": str(xdg_home), "SWARM_IT_TEAM_REPO": "", "SWARM_IT_HOME": ""}
+        rc, out, err = _team_cli("init", "--member", "host-a", env_extra=env_xdg)
+        self.assertEqual(rc, 0, err)
+        data = json.loads(out)
+        expected_repo = (xdg_home / "swarm-it" / "team" / "default.git").resolve()
+        self.assertEqual(pathlib.Path(data["team_repo"]).resolve(), expected_repo)
+        self.assertTrue((expected_repo / "HEAD").is_file())
+        self.assertIn("join --remote <git-url>", data["join_command"])
+        self.assertIn("--auto-quota", data["join_command"])
+        self.assertNotIn("\u2014", data["join_command"])
+
+        # init with --remote emits copy-ready command with that URL
+        r2 = self.root / "xdg-remote"
+        rc2, out2, err2 = _team_cli(
+            "init", "--member", "host-r", "--remote", str(self.remote),
+            env_extra={"SWARM_IT_HOME": str(r2), "SWARM_IT_TEAM_REPO": ""},
+        )
+        self.assertEqual(rc2, 0, err2)
+        d2 = json.loads(out2)
+        self.assertIn(str(self.remote), d2["join_command"])
+        self.assertEqual(d2["team_id"], "alpha")
+
+        # quota status finds XDG default repo automatically without env var or --team-repo
+        rc_q, out_q, err_q = _team_cli("quota", "status", env_extra=env_xdg)
+        self.assertEqual(rc_q, 0, err_q)
+        self.assertEqual(json.loads(out_q)["machines"], [])
+
+    def test_join_and_auto_quota_end_to_end_and_fail_closed(self) -> None:
+        fake_home = self.root / "fake-home"
+        fake_home.mkdir()
+        self._write_fake_telemetry(fake_home, codex_used=40.0, claude_util=0.15)  # codex=60%, claude=85%
+        xdg_join = self.root / "join-xdg"
+        env_j = {"HOME": str(fake_home), "SWARM_IT_HOME": str(xdg_join), "SWARM_IT_TEAM_REPO": ""}
+
+        # 1. Fail-closed before writing policy when --opt-in is missing
+        rc_no, _, err_no = _team_cli(
+            "join", "--remote", str(self.remote), "--member", "m4-air",
+            "--auto-quota", "--reserve-pct", "20", "--max-contribution-pct", "40",
+            "--allowed-repo", "app-core", "--now", self.now, env_extra=env_j,
+        )
+        self.assertEqual(rc_no, 3)
+        self.assertIn("OPT_IN_REQUIRED", err_no)
+        self.assertFalse((xdg_join / "data" / "team" / "default.git").exists())
+
+        # 2. Successful 1-step join picks highest eligible pool (local-claude 85%) and defaults prefix team/
+        rc_j, out_j, err_j = _team_cli(
+            "join", "--remote", str(self.remote), "--member", "m4-air", "--opt-in",
+            "--auto-quota", "--reserve-pct", "20", "--max-contribution-pct", "40",
+            "--allowed-repo", "app-core", "--now", self.now, env_extra=env_j,
+        )
+        self.assertEqual(rc_j, 0, err_j)
+        jd = json.loads(out_j)
+        self.assertEqual(jd["team_id"], "alpha")
+        self.assertEqual(jd["provider"], "claude")
+        self.assertAlmostEqual(jd["remaining_pct"], 85.0, places=2)
+        self.assertEqual(jd["quota_source"], "auto:local-claude")
+        self.assertAlmostEqual(jd["usable_shared_pct"], 40.0, places=2)
+        gd = sit._resolve_git_dir(xdg_join / "data" / "team" / "default.git")
+        st = sit._load_state(gd, sit._local_tip(gd, "refs/heads/main"))
+        self.assertEqual(st["members"]["m4-air"]["allowed_branch_prefixes"], ["team/"])
+        self.assertEqual(st["members"]["m4-air"]["quotas"][0]["reset_at"], self.future_reset)
+
+        # 3. Explicit --auto-pool picks local-codex-primary (60%)
+        rc_p, out_p, err_p = _team_cli(
+            "advertise", "--opt-in", "--auto-quota", "--auto-pool", "local-codex-primary",
+            "--reserve-pct", "20", "--max-contribution-pct", "40",
+            "--allowed-repo", "app-core", "--allowed-branch-prefix", "team/",
+            "--now", self.now, env_extra=env_j,
+        )
+        self.assertEqual(rc_p, 0, err_p)
+        pd = json.loads(out_p)
+        self.assertEqual(pd["provider"], "codex")
+        self.assertAlmostEqual(pd["remaining_pct"], 60.0, places=2)
+        self.assertEqual(pd["quota_source"], "auto:local-codex-primary")
+
+        # 4. Mutually exclusive / invalid flag combinations fail closed
+        rc_mx, _, _ = _team_cli(
+            "advertise", "--opt-in", "--auto-quota", "--remaining-pct", "50",
+            "--max-contribution-pct", "40", "--allowed-repo", "app-core",
+            "--allowed-branch-prefix", "team/", env_extra=env_j,
+        )
+        self.assertEqual(rc_mx, 2)
+        rc_ap, _, _ = _team_cli(
+            "advertise", "--opt-in", "--auto-pool", "local-claude", "--remaining-pct", "50",
+            "--max-contribution-pct", "40", "--allowed-repo", "app-core",
+            "--allowed-branch-prefix", "team/", env_extra=env_j,
+        )
+        self.assertEqual(rc_ap, 2)
+
+        # 5. Empty HOME -> AUTO_QUOTA_UNAVAILABLE mentioning --remaining-pct
+        empty_home = self.root / "empty-home"
+        empty_home.mkdir()
+        rc_e, _, err_e = _team_cli(
+            "join", "--remote", str(self.remote), "--member", "empty-node", "--opt-in",
+            "--auto-quota", "--max-contribution-pct", "40", "--allowed-repo", "app-core",
+            "--now", self.now,
+            env_extra={"HOME": str(empty_home), "SWARM_IT_HOME": str(self.root / "ex"), "SWARM_IT_TEAM_REPO": ""},
+        )
+        self.assertEqual(rc_e, 2)
+        self.assertIn("AUTO_QUOTA_UNAVAILABLE", err_e)
+        self.assertIn("--remaining-pct", err_e)
+
+        # 6. Stale telemetry and at-or-below-reserve telemetry both fail closed
+        stale_home = self.root / "stale-home"
+        past_rst = (self.now_dt - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self._write_fake_telemetry(stale_home, codex_used=20.0, codex_reset=past_rst)
+        rc_s, _, err_s = _team_cli(
+            "advertise", "--opt-in", "--auto-quota", "--max-contribution-pct", "40",
+            "--allowed-repo", "app-core", "--allowed-branch-prefix", "team/",
+            "--now", self.now, env_extra={**env_j, "HOME": str(stale_home)},
+        )
+        self.assertEqual(rc_s, 2)
+        self.assertIn("AUTO_QUOTA_UNAVAILABLE", err_s)
+
+        low_home = self.root / "low-home"
+        self._write_fake_telemetry(low_home, codex_used=88.0)  # 12% rem <= 20% reserve
+        rc_l, _, err_l = _team_cli(
+            "advertise", "--opt-in", "--auto-quota", "--reserve-pct", "20",
+            "--max-contribution-pct", "40", "--allowed-repo", "app-core",
+            "--allowed-branch-prefix", "team/", "--now", self.now,
+            env_extra={**env_j, "HOME": str(low_home)},
+        )
+        self.assertEqual(rc_l, 2)
+        self.assertIn("AUTO_QUOTA_UNAVAILABLE", err_l)
+
+    def test_quota_status_auto_light_sync_no_sync_and_offline_fallback(self) -> None:
+        self.assertEqual(self._adv(self.clone_b, "dev-b", 90, 10, 40)[0], 0)
+        # First sync on clone_a sees dev-b eligible
+        rc0, out0, err0 = _team_cli("quota", "status", "--team-repo", str(self.clone_a), "--sync", "--now", self.now)
+        self.assertEqual(rc0, 0, err0)
+        m0 = next(m for m in json.loads(out0)["machines"] if m["id"] == "dev-b")
+        self.assertTrue(m0["online"])
+        self.assertFalse(m0["dispatch_gate"]["blocked"])
+
+        # dev-b withdraws remotely
+        self.assertEqual(_team_cli("withdraw", "--team-repo", str(self.clone_b), "--now", self.now)[0], 0)
+
+        # Fresh cache (<=30s) on clone_a does NOT refetch yet
+        rc_fresh, out_fresh, _ = _team_cli("quota", "status", "--team-repo", str(self.clone_a), "--now", self.now)
+        self.assertEqual(rc_fresh, 0)
+        mf = next(m for m in json.loads(out_fresh)["machines"] if m["id"] == "dev-b")
+        self.assertTrue(mf["online"])
+
+        # Backdate clone_a last_sync.json > 30s: --no-sync skips fetch, default auto-sync catches withdraw
+        gd_a = sit._resolve_git_dir(self.clone_a)
+        sp_a = sit._sync_meta_path(gd_a)
+        meta = json.loads(sp_a.read_text(encoding="utf-8"))
+        meta["synced_at"] -= 35.0
+        sp_a.write_text(json.dumps(meta) + "\n", encoding="utf-8")
+
+        rc_ns, out_ns, _ = _team_cli(
+            "quota", "status", "--team-repo", str(self.clone_a), "--no-sync", "--now", self.now
+        )
+        self.assertEqual(rc_ns, 0)
+        self.assertTrue(next(m for m in json.loads(out_ns)["machines"] if m["id"] == "dev-b")["online"])
+
+        # Through SWARM_IT_REMOTE_CLI -> swarm_it.py census with NO manual status --sync: sees withdraw immediately
+        old_env = os.environ.get("SWARM_IT_TEAM_REPO")
+        os.environ["SWARM_IT_TEAM_REPO"] = str(self.clone_a)
+        try:
+            cen = si.run_census(remote_cli=str(TEAM_SCRIPT), skip_local=True, now_ts=sit._parse_ts(self.now))
+        finally:
+            if old_env is None:
+                os.environ.pop("SWARM_IT_TEAM_REPO", None)
+            else:
+                os.environ["SWARM_IT_TEAM_REPO"] = old_env
+        pb = next(p for p in cen["pools"] if p["id"] == "remote-dev-b-codex")
+        self.assertFalse(pb["eligible"])
+        self.assertIn("withdrawn", pb["reasons"])
+
+        # Missing last_sync.json + broken remote gracefully falls back to stale_cache without failing census
+        self.assertEqual(self._adv(self.clone_c, "dev-c", 80, 10, 40)[0], 0)
+        self.assertEqual(
+            _team_cli("quota", "status", "--team-repo", str(self.clone_a), "--sync", "--now", self.now)[0], 0
+        )
+        sp_a.unlink()
+        sit._git(gd_a, ["remote", "set-url", "origin", "--", str(self.root / "missing-remote.git")], check=True)
+        rc_off, out_off, err_off = _team_cli("quota", "status", "--team-repo", str(self.clone_a), "--now", self.now)
+        self.assertEqual(rc_off, 0, err_off)
+        m_off = next(m for m in json.loads(out_off)["machines"] if m["id"] == "dev-c")
+        self.assertFalse(m_off["online"])
+        self.assertTrue(m_off["dispatch_gate"]["blocked"])
+        self.assertEqual(m_off["dispatch_gate"]["reason"], "stale_cache")
 
 
 if __name__ == "__main__":

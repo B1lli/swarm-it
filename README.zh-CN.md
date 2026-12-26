@@ -200,40 +200,53 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" explain --tasks examples/sample_multim
   --resource human_patience=6/15,kind=cognitive_budget,unit=min --format json
 ```
 
-### 团队共享与多机协作（可选，`swarm_it_team.py`）
+### 团队共享与跨机任务闭环（可选，`v3.1.0`）
 
-`swarm_it_team.py` 目前是一个轻量的共享 Git 协调账本，不共享任何 API Key、Token 或账号，默认放在 `~/.local/share/swarm-it/team/default.git`（或 `$XDG_DATA_HOME/swarm-it/team/default.git`）。它当前负责 `join --auto-quota`、跨机 `census` 额度汇聚、CAS 防重复 `claim`、改文件范围与产物契约 `verify`，以及即时 `withdraw` 退出。
+`swarm_it_team.py` 与 `swarm_it_team_run.py` 组成零后台常驻进程的共享 Git 协调账本与前台执行器，不共享任何 API Key、Token 或账号，默认放在 `~/.local/share/swarm-it/team/default.git`（或 `$XDG_DATA_HOME/swarm-it/team/default.git`）。
 
-当前边界说明：
+`v3.1.0` 已落地的完整闭环：
 
-- 从 `claim` 到 `complete` 之间目前需要队友在自己电脑上通过本地 Codex / Claude 或手动完成，工具尚不会自动拉起远端 Agent 执行任务。
-- `verify` 仅检查写集范围和产物契约，不替代业务单测和人工 code review。
-- 前台一键执行器（`swarm_it_team_run.py`）与结构化任务上下文包正在开发中。
+- **一行接入（`join --auto-quota`）**：自动读取本机 Codex/Claude 实时额度，30 秒轻同步 `census`（超时 `<= 3s`），随时 `withdraw` 秒退。
+- **任务对齐与审阅返工（`submit --repo-dir`、`review`、`verify`）**：支持可选脱敏字段 `goal`、`acceptance`、`non_goals`、Git blob 级 `brief_ref` + `brief_sha256` 和本地 `verify_profile` 名称（永久拒绝远端 `verify_cmd`）。发起人用 `review --run-local-tests` 执行本地白名单单测（若改动 `tests/` 或 `gate_paths` 门禁路径，需先审阅 diff 再传 `--ack-diff <oid>`），再用 `verify --verdict pass|request_changes` 拍板。`PASS` 不可改写，`request_changes` 从上轮提交继续返工。
+- **前台零后台执行器（`swarm_it_team_run.py run --agent codex|claude`）**：非登录自动探测 CLI 路径（含 nvm），开工前与运行中检查实时额度与本机余量，在隔离 worktree 内执行，使用本地 `0600` `verify_profiles.json` 验测，自带越界与新增行防泄密检查、429 `AdaptiveWindow(0.8)` 温和退避，且绝不使用 `claude --bare`。
+- **独立心跳分支与异步问答（`refs/heads/team-heartbeats`、`block`、`answer`、`--resume`）**：进度心跳追加写入独立分支，`main` 零心跳提交污染；任务卡住时 `block` 保持租约冻结（单问 24h、累计 48h），回复后 `run --resume` 接着完成。
+
+实测边界说明：已在两台 macOS 真机（SSH/ZeroTier + Codex CLI）完成 4 次真实 `codex exec` 端到端全绿验收；GitHub HTTPS 远端、Windows 与 Gemini CLI 的真机实跑尚待后续验证。
 
 两种常见用法：
 
 1. **一个人多台机器（同局域网 / ZeroTier / Tailscale）**：直接用主力机的本地裸仓加 SSH 地址，不需要建 GitHub 仓库，副机一行 `join --auto-quota` 就能连上。
 2. **同事 / 小团队跨机共享**：建一个关闭 force push 的私有空 Git 仓（GitHub/GitLab/Gitea，只存 JSON 协调状态），队友一行 `join --auto-quota` 接入，零凭据共享，随时 `withdraw` 下线。
 
-3 步上手：
+完整闭环示例：
 
 ```bash
-S="skills/swarm-it/scripts/swarm_it_team.py"
+T="skills/swarm-it/scripts/swarm_it_team.py"
+R="skills/swarm-it/scripts/swarm_it_team_run.py"
 
 # 1) 建团（局域网单人多机直接省略 --remote，终端会打印可直接复制的 join_command）
-PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" init --member host-a --remote <git-url>
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$T" init --member host-a --remote <git-url>
 
 # 2) 副机或队友一行加入（自动读本机真实 Codex/Claude 额度，默认前缀 team/）
-PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" join --remote <git-url> --member m4-air \
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$T" join --remote <git-url> --member dev-b \
   --opt-in --auto-quota --reserve-pct 20 --max-contribution-pct 40 --allowed-repo app-core
 
-# 3) census 直接看到队友余量（超过 30 秒自动轻同步，超时 <=3 秒），随时 withdraw 退出
-export SWARM_IT_REMOTE_CLI="$S"
+# 3) 提单、前台执行、本地验测与拍板
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$T" submit --task-id auth-fix --repo app-core --repo-dir <repo> \
+  --write-scope app-core:src/auth/ --goal "Fix token check" --verify-profile unit
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$R" run --agent codex --max-tasks 1 --max-burn-pct 10
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$T" review --task-id auth-fix --repo-dir <repo> --run-local-tests
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$T" verify --task-id auth-fix --repo-dir <repo> --verdict pass
+
+# 4) 异步问答续跑、查看队友余量与随时退出
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$T" answer --task-id auth-fix --qa-seq 1 --reply "Use option A"
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$R" run --agent codex --resume --max-tasks 1
+export SWARM_IT_REMOTE_CLI="$T"
 PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py census --skip-local
-PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" withdraw
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$T" withdraw
 ```
 
-如果本机探测不到有效额度或数据已过期，`--auto-quota` 会直接报错并提示改用 `--remaining-pct <N>`，绝不编造假数字。更多领单、校验与安全规则见 [`skills/swarm-it/references/team-federation.md`](skills/swarm-it/references/team-federation.md)。
+如果本机探测不到有效额度或数据已过期，`--auto-quota` 会直接报错并提示改用 `--remaining-pct <N>`，绝不编造假数字。更多任务包、`verify_profiles.json`、心跳分支与安全规则见 [`skills/swarm-it/references/team-federation.md`](skills/swarm-it/references/team-federation.md) 和 [`skills/swarm-it/references/team-runner.md`](skills/swarm-it/references/team-runner.md)。
 
 ### 可选：接入你自己的远端队列或工具
 

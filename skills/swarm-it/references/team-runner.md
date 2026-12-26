@@ -38,8 +38,8 @@ Place at `<team_git_dir>/swarm-team/verify_profiles.json` with mode `0600`
 ```
 
 Commands run with `shell=False`, scrubbed `env` (`HOME` empty temp dir), and
-`cwd=<wt_path.resolve()>`. `review` stops with exit `3` (`DIFF_ACK_REQUIRED`)
-before running branch code if risk gates trigger without `--ack-diff <sha>`.
+`cwd=<wt_path.resolve()>`. `review` exits `3` (`DIFF_ACK_REQUIRED`) before
+running branch code if `tests/` or `gate_paths` change without `--ack-diff <sha>`.
 
 ## Review, Verify & Rework Commands
 

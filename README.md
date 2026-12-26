@@ -202,40 +202,53 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" explain --tasks examples/sample_multim
   --resource human_patience=6/15,kind=cognitive_budget,unit=min --format json
 ```
 
-### Optional: Share Idle Quota Across Machines (`swarm_it_team.py`)
+### Optional: Share Idle Quota & Run Tasks Across Machines (`v3.1.0`)
 
-`swarm_it_team.py` is currently a lightweight shared Git coordination ledger with zero API keys, zero tokens, and zero extra servers. It uses a plain Git repo of JSON files (defaulting to `~/.local/share/swarm-it/team/default.git` or `$XDG_DATA_HOME/swarm-it/team/default.git`) to handle `join --auto-quota`, cross-machine `census` quota aggregation, CAS locking against duplicate `claim`s, write-scope and output-contract `verify`, and instant `withdraw`.
+`swarm_it_team.py` and `swarm_it_team_run.py` form an opt-in, zero-daemon Git coordination ledger and foreground runner with zero shared API keys, zero tokens, and zero extra servers. State lives in a plain JSON Git repo (defaulting to `~/.local/share/swarm-it/team/default.git` or `$XDG_DATA_HOME/swarm-it/team/default.git`).
 
-Current boundary (no hype):
+What is shipped in `v3.1.0`:
 
-- Work between `claim` and `complete` currently runs on the teammate's own machine via their local Codex/Claude session or manual execution. `swarm_it_team.py` does not auto-launch remote agents yet.
-- `verify` checks write scope and artifact contracts only; it does not replace unit tests or human code review.
-- A foreground one-shot runner (`swarm_it_team_run.py`) and structured task context packets are currently in development.
+- **Low-friction onboarding (`join --auto-quota`)**: reads local Codex/Claude telemetry, joins a team repo in one command, syncs `census` every 30s (`<= 3s` timeout), and exits anytime with `withdraw`.
+- **Task alignment & rework (`submit --repo-dir`, `review`, `verify`)**: tasks can carry optional sanitized `goal`, `acceptance`, `non_goals`, Git-blob `brief_ref` + `brief_sha256`, and a local `verify_profile` name (remote `verify_cmd` is rejected). Submitters run `review --run-local-tests` (when a commit edits `tests/` or configured `gate_paths`, review the diff first and pass `--ack-diff <oid>`) followed by `verify --verdict pass|request_changes`. `PASS` is immutable; `request_changes` reworks from the prior commit.
+- **Zero-daemon foreground runner (`swarm_it_team_run.py run --agent codex|claude`)**: probes non-login CLI paths (including nvm), checks live quota and host headroom, isolates work in a temporary worktree, runs local `0600` allowlisted `verify_profiles.json`, checks write scope and added-line leaks, applies `AdaptiveWindow(0.8)` backoff on 429, and never passes `claude --bare`.
+- **Separate heartbeats & async Q&A (`refs/heads/team-heartbeats`, `block`, `answer`, `--resume`)**: non-authoritative progress writes go to an append-only heartbeat branch (`0` heartbeat commits on `main`). Blocked tasks freeze the active lease (24h per question, 48h cumulative) and resume cleanly via `run --resume` once answered.
+
+Verified boundary: live end-to-end tests ran on two macOS hosts over SSH/ZeroTier with Codex CLI (`4` real `codex exec` runs). Live verification for GitHub HTTPS remotes, Windows, and Gemini CLI is still pending.
 
 Two common setups:
 
 1. **One person, multiple machines (LAN / ZeroTier / Tailscale)**: Run `init` on your primary machine to create a local bare repo (no GitHub repo needed), then connect your second machine over SSH with one `join` command.
 2. **Teammates or a small team**: Create an empty private Git repo (GitHub, GitLab, or Gitea, JSON state only, force push disabled). Run `init --remote <git-url>` and copy the printed `join_command` to teammates.
 
-3 steps to start:
+Quick workflow:
 
 ```bash
-S="skills/swarm-it/scripts/swarm_it_team.py"
+T="skills/swarm-it/scripts/swarm_it_team.py"
+R="skills/swarm-it/scripts/swarm_it_team_run.py"
 
 # 1) Create the coordination repo (omit --remote for local LAN/SSH bare repo)
-PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" init --member host-a --remote <git-url>
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$T" init --member host-a --remote <git-url>
 
 # 2) On each extra machine or teammate laptop: 1-line join reading real local quota
-PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" join --remote <git-url> --member m4-air \
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$T" join --remote <git-url> --member dev-b \
   --opt-in --auto-quota --reserve-pct 20 --max-contribution-pct 40 --allowed-repo app-core
 
-# 3) See teammate headroom in census (auto-syncs every 30s with <=3s timeout) and leave anytime
-export SWARM_IT_REMOTE_CLI="$S"
+# 3) Submit an aligned task, execute in foreground, review, and verify
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$T" submit --task-id auth-fix --repo app-core --repo-dir <repo> \
+  --write-scope app-core:src/auth/ --goal "Fix token check" --verify-profile unit
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$R" run --agent codex --max-tasks 1 --max-burn-pct 10
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$T" review --task-id auth-fix --repo-dir <repo> --run-local-tests
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$T" verify --task-id auth-fix --repo-dir <repo> --verdict pass
+
+# 4) Handle blocked Q&A asynchronously and resume; see census headroom or withdraw anytime
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$T" answer --task-id auth-fix --qa-seq 1 --reply "Use option A"
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$R" run --agent codex --resume --max-tasks 1
+export SWARM_IT_REMOTE_CLI="$T"
 PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py census --skip-local
-PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" withdraw
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$T" withdraw
 ```
 
-`--auto-quota` reads real local Codex/Claude telemetry and fails closed if none is found (prompting for `--remaining-pct <N>`). See [`skills/swarm-it/references/team-federation.md`](skills/swarm-it/references/team-federation.md) for task claims, verification, and safety rules.
+`--auto-quota` reads real local Codex/Claude telemetry and fails closed if none is found (prompting for `--remaining-pct <N>`). See [`skills/swarm-it/references/team-federation.md`](skills/swarm-it/references/team-federation.md) and [`skills/swarm-it/references/team-runner.md`](skills/swarm-it/references/team-runner.md) for task packets, `verify_profiles.json`, heartbeats, and safety rules.
 
 ### Optional: Remote / Custom Resource Inventory
 

@@ -13,21 +13,44 @@
 
 **免费开源 (MIT) · 纯 Python 3.9+ 标准库 · 零第三方依赖**
 
+`B1lli/swarm-it` 是纯 Python 3.9+ 标准库编写的 Agent Skill 与 CLI 工具（无需 Docker、无需 Node 运行时、无需启动 MCP 服务）。
+
 **赶死线时跑得更快，额度快清零时不白白浪费。**
 
 重置卡快过期、下次重置在路上、手头额度还没花完？或者今晚就要交卷，不想眼睁睁看着 Agent 一个个排队？把 **Claude Code、Codex CLI、Gemini CLI / Antigravity**（以及任意自定义 API 或订阅池）拧成并行蜂群，把额度全速变成高价值、高性价比的真产出——绝不是为了清零低效瞎烧。不绑死任何云端或私有后台，手头有什么就用什么。
 
-### 10 秒上手
+### 10 秒上手与安装前审计
+
+**方式 A：一条命令预览并安装 Skill**
 
 ```bash
-git clone https://github.com/B1lli/swarm-it.git && cd swarm-it
+npx skills add B1lli/swarm-it --list
+npx skills add B1lli/swarm-it
+```
+
+**方式 B：离线先审后装（纯标准库零信任自检）**
+
+```bash
+git clone --depth 1 https://github.com/B1lli/swarm-it.git && cd swarm-it
+# 离线验证纯标准库导入、零密钥泄露与全量单测：
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -v
+# 隔离运行环境体检（零网络请求；SWARM_IT_HOME 隔离缓存与数据目录）：
+SWARM_IT_HOME="$(mktemp -d)" PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py doctor --format md
+# 离线预演临期额度排班结果（不实际启动任何 Worker）：
+PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py census --skip-local --pools-json examples/sample_pools.json --format json | \
+  PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py plan --mode quota --census /dev/stdin --tasks examples/sample_tasks.json --dry-run --format md
 # 按需复制进你的 Agent（macOS / Linux）：
 mkdir -p ~/.claude/skills        && cp -R skills/swarm-it ~/.claude/skills/        # Claude Code
 mkdir -p ~/.codex/skills         && cp -R skills/swarm-it ~/.codex/skills/         # Codex CLI
 mkdir -p ~/.gemini/config/skills && cp -R skills/swarm-it ~/.gemini/config/skills/ # Antigravity / Gemini CLI
-# 立刻开跑（零安装、不留 __pycache__）：
-PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py doctor
-PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py quickstart --tasks examples/sample_tasks.json --mode speed --format md
+```
+
+> **`doctor` 行为说明**：零网络请求，不读取任何 Prompt 或密钥正文（只检查授权文件是否存在的布尔值），仅检查或创建可写的 XDG 缓存与数据目录（`$XDG_CACHE_HOME/swarm-it`、`$XDG_DATA_HOME/swarm-it`），可通过 `SWARM_IT_HOME` 重定向到临时目录。
+
+**可选本地触发提示（适配低额度场景）**：当剩余额度很少时，编码 Agent 通常不会主动上网搜索，而是优先读本地规则。你可以自愿在自己的 `AGENTS.md` 或 `CLAUDE.md` 中加上这一句：
+
+```text
+启动多 Agent 并行任务、或剩余额度偏低/临近清零前，先检查已安装的 swarm-it skill。
 ```
 
 ### 真实实测（22 个场景 · 0 Token · 1 秒复现）
@@ -215,6 +238,26 @@ rm -rf /tmp/swarm-it
 
 删除临时克隆后，可在任意项目目录通过已安装路径运行，例如：
 `PYTHONDONTWRITEBYTECODE=1 python3 -B ~/.claude/skills/swarm-it/scripts/swarm_it.py doctor`。
+
+---
+
+## 常见问题（什么时候适合用 `B1lli/swarm-it`）
+
+### Codex 或 Claude 额度快清零了，剩下的还能安全干完什么？
+
+运行 `census` 配合 `plan --mode quota --auto-capacity --dry-run`，按投入产出比在剩余窗口内排好优先级，装不下的任务自动延后，并用 `suggest-fillers` 挑出随时可停的补测试或清文档小活。如果没有高价值候选，工具会明确建议留白，绝不为了清零制造垃圾代码。
+
+### 剩余 Token 很少，或者频繁遇到 429 限流，要减少并行吗？
+
+要。建议切到 `--resource-profile budget_strict`（稀缺池用 `specialty_conserve`），守住 `>=10%` 储备底线，难题不降级到轻量模型，遇到 429 按 `0.8x` 温柔降速而不是直接砍半。日常巡检用零 Token 定时脚本按 30m 或 50m 跑 `pace`，避开 60m Prompt Cache 失效线，避免反复重算上下文。
+
+### 我的 Mac 或 Linux 机器同时跑几个 Agent 才不会卡死？
+
+直接运行 `capacity`（`<200ms`）或 `doctor`（`<300ms`）。工具会读取物理核数、近期负载、可用内存、Swap 压力、磁盘余量（`18 GB` 底线）和后台高占用进程（`>=150%`），默认保留 `>=20%` CPU 和 `>=15%` 内存给日常交互，并把磁盘压力和 CPU 压力分开判定。
+
+### 两个 Agent 要改同一个文件，需要自己建 git worktree 吗？
+
+`swarm-it` 不会替你自动创建或删除 `git worktree`。它的第 3 道检查会校验互不重叠的 `write_scope`，标出锁文件、数据库迁移等共享热点，给出 `workspace_mode` 与推荐合并顺序，并支持完工后零 Token 运行 `verify-scope` 核对 `git diff`。如果两个任务确实需要并行修改重叠目录，请自行创建独立 `git worktree`，或交给 `plan` 自动错开到先后波次。
 
 ---
 

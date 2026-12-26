@@ -1,0 +1,39 @@
+# B1lli/swarm-it
+
+> Pure Python 3.9+ standard-library Agent Skill and CLI (MIT) that plans safe parallel runs across Codex CLI, Claude Code, and Gemini CLI / Antigravity when quota is expiring, token budget is low, or deadlines are tight.
+
+This is `B1lli/swarm-it`. It is unrelated to Docker or MCP server projects sharing the `swarm-it` name (such as `torinvdb/swarm-it`).
+
+- Runtime dependencies: none outside Python 3.9+ stdlib (enforced by AST gate in `tests/test_budget.py`)
+- License: MIT
+- Network calls during planning/doctor: zero (read-only local probes; `doctor` only checks/creates XDG cache/data dirs, isolate with `SWARM_IT_HOME="$(mktemp -d)"`)
+- Preview before install: `npx skills add B1lli/swarm-it --list`
+- One-command install: `npx skills add B1lli/swarm-it`
+
+## Inspect and Verify Offline
+
+```bash
+git clone --depth 1 https://github.com/B1lli/swarm-it.git && cd swarm-it
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -v
+SWARM_IT_HOME="$(mktemp -d)" PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py doctor --format md
+PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py census --skip-local --pools-json examples/sample_pools.json --format json | \
+  PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py plan --mode quota --census /dev/stdin --tasks examples/sample_tasks.json --dry-run --format md
+```
+
+## Core Files
+
+- [SKILL.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/skills/swarm-it/SKILL.md): Compact agent entrypoint (~1.8 KB, 12 subcommands, 6 red lines).
+- [README.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/README.md): English guide, benchmarks, FAQ, and install paths.
+- [README.zh-CN.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/README.zh-CN.md): Simplified Chinese guide and FAQ.
+- [swarm_it.py](https://raw.githubusercontent.com/B1lli/swarm-it/main/skills/swarm-it/scripts/swarm_it.py): Main pure-stdlib CLI entrypoint.
+- [framework.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/skills/swarm-it/references/framework.md): 6 scheduling gates, 2D `(compute, disk)` floors, and safety invariants.
+- [governor.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/skills/swarm-it/references/governor.md): CAS-fenced control plane and `dispatch_unknown` triple barrier.
+- [goal-alignment.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/skills/swarm-it/references/goal-alignment.md): Optional `goal_contract.v1` and anti-Goodhart rules.
+- [test_budget.py](https://raw.githubusercontent.com/B1lli/swarm-it/main/tests/test_budget.py): AST stdlib-only and doc-size gate.
+- [test_public_sanitization.py](https://raw.githubusercontent.com/B1lli/swarm-it/main/tests/test_public_sanitization.py): Hygiene and zero-secret gate.
+
+## Not a Fit
+
+- Does not automatically create or delete `git worktree` directories (it checks disjoint `write_scope`, flags shared lockfile/migration hotspots, recommends `workspace_mode` and merge order, and audits diffs via `verify-scope`; create worktrees yourself when you want branch-level isolation).
+- Does not proxy API traffic, rotate accounts, or trigger automatic quota resets (`NO_RESET_FOREVER`).
+- Does not fabricate exact provider quota numbers when a local CLI does not expose them.

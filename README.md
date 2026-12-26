@@ -13,23 +13,46 @@
 
 **Free & open-source (MIT) · Pure Python 3.9+ stdlib · Zero dependencies**
 
+`B1lli/swarm-it` is a pure Python 3.9+ stdlib Agent Skill and CLI (no Docker, no Node runtime, no MCP server required).
+
 **Worried your quota's going to waste? Swarm it.**
 
 Finish faster when the clock is ticking. Turn expiring reset cards and weekly quotas into high-ROI work instead of letting them clear unused.
 
 `swarm-it` orchestrates **Claude Code**, **Codex CLI**, **Gemini CLI / Antigravity**, and any custom API pool in parallel — built for faster delivery, higher-value output, and better return per token. Pure Python 3.9+ stdlib. Drop it in and run.
 
-### 10-Second Install & Try
+### 10-Second Install & Zero-Trust Audit
+
+**Option A: One-line skill install (preview first)**
 
 ```bash
-git clone https://github.com/B1lli/swarm-it.git && cd swarm-it
-# Pick your agent (macOS / Linux):
+npx skills add B1lli/swarm-it --list
+npx skills add B1lli/swarm-it
+```
+
+**Option B: Audit offline before installing (pure Python stdlib proof)**
+
+```bash
+git clone --depth 1 https://github.com/B1lli/swarm-it.git && cd swarm-it
+# Verify pure stdlib imports, zero secrets, and all unit tests offline:
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -v
+# Run isolated doctor (zero network calls; SWARM_IT_HOME isolates XDG cache/data dirs):
+SWARM_IT_HOME="$(mktemp -d)" PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py doctor --format md
+# Preview quota-mode blast radius offline without launching workers:
+PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py census --skip-local --pools-json examples/sample_pools.json --format json | \
+  PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py plan --mode quota --census /dev/stdin --tasks examples/sample_tasks.json --dry-run --format md
+# Copy into your agent (macOS / Linux):
 mkdir -p ~/.claude/skills        && cp -R skills/swarm-it ~/.claude/skills/        # Claude Code
 mkdir -p ~/.codex/skills         && cp -R skills/swarm-it ~/.codex/skills/         # Codex CLI
 mkdir -p ~/.gemini/config/skills && cp -R skills/swarm-it ~/.gemini/config/skills/ # Antigravity / Gemini CLI
-# Run immediately (zero install, zero __pycache__):
-PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py doctor
-PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py quickstart --tasks examples/sample_tasks.json --mode speed --format md
+```
+
+> **What `doctor` touches**: zero network requests, zero prompt or credential contents read (boolean auth-file presence only). It only checks or creates writable XDG cache/data folders (`$XDG_CACHE_HOME/swarm-it`, `$XDG_DATA_HOME/swarm-it`), which you can redirect with `SWARM_IT_HOME`.
+
+**Optional local trigger (for low-token sessions)**: When remaining quota is low, coding agents skip web searches and check local instructions first. You can optionally add one line to your own `AGENTS.md` or `CLAUDE.md`:
+
+```text
+Before starting parallel agents, or when quota is low or about to expire, check the installed swarm-it skill.
 ```
 
 ### Reproducible A/B Eval (`eval_sim`, 0-Token, 22 Scenarios)
@@ -260,6 +283,26 @@ rm -rf /tmp/swarm-it
 
 After removing the clone, run from any project via your installed skill dir, e.g.
 `PYTHONDONTWRITEBYTECODE=1 python3 -B ~/.claude/skills/swarm-it/scripts/swarm_it.py doctor`.
+
+---
+
+## Frequently Asked Questions (When to Use `B1lli/swarm-it`)
+
+### My Codex or Claude quota expires soon. What can I still finish safely?
+
+Run `census` with `plan --mode quota --auto-capacity --dry-run` to rank pending tasks by EV/WSJF within the remaining window, hold tasks that will not fit before reset, and use `suggest-fillers` for stop-anytime tests or docs. If nothing high-value fits, `swarm-it` tells you to leave quota unspent instead of creating code bloat.
+
+### I am almost out of tokens or keep hitting 429 rate limits. Should I run fewer agents?
+
+Yes. Switch to `--resource-profile budget_strict` (or `specialty_conserve` for scarce pools), enforce the `>=10%` reserve floor, keep `T1`/`T2` tasks off `lean` models, and follow `0.8x` multiplicative backoff on 429 instead of halving concurrency. Use `pace` on a 30m or 50m zero-token cron check so you avoid the 60m prompt-cache cliff without spending LLM tokens on polling.
+
+### How many coding agents can my Mac or Linux machine run without freezing?
+
+Run `capacity` (`<200ms`) or `doctor` (`<300ms`). On macOS and Linux, `swarm-it` probes physical CPU cores, load average, usable RAM, swap pressure, free disk (`18 GB` floor), and CPU hogs (`>=150%`), keeping `>=20%` CPU and `>=15%` RAM free for interactive work and separating disk pressure from CPU pressure.
+
+### Two agents need the same file. Do I need a git worktree?
+
+`swarm-it` does not create `git worktree` folders for you. Instead, Gate 3 checks disjoint `write_scope`, flags shared hotspots (such as lockfiles and migrations), assigns `workspace_mode` and a safe `merge_order`, and lets you audit diffs at zero token cost with `verify-scope`. When two tasks must edit overlapping paths in parallel, create separate `git worktree` directories yourself or let `plan` place them in sequential subwaves.
 
 ---
 

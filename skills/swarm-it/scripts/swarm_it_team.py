@@ -28,7 +28,8 @@ if _SCRIPT_DIR not in sys.path:
 from swarm_it_lib.team_store import (  # noqa: E402, F401
     BLOCK_TOTAL_SEC, BLOCK_WINDOW_SEC, DEFAULT_AUTO_FETCH_TIMEOUT_SEC, DEFAULT_AUTO_SYNC_SEC,
     DEFAULT_FETCH_TIMEOUT_SEC, DEFAULT_LEASE_SEC, DEFAULT_MAX_CONCURRENT, DEFAULT_MAX_TASKS,
-    DEFAULT_REF, DEFAULT_TASK_BUDGET_PCT, DEFAULT_VERIFY_TIMEOUT_SEC, MAX_ALIGN_PACK_BYTES,
+    DEFAULT_REF, DEFAULT_TASK_BUDGET_PCT, DEFAULT_VERIFY_TIMEOUT_SEC, HEARTBEAT_REF,
+    MAX_ALIGN_PACK_BYTES,
     MAX_LEASE_SEC, PROTO_VERSION, QA_MAX_QUESTIONS, RESERVE_FLOOR_BP, RESERVE_FLOOR_PCT,
     TEAM_SCHEMA, TeamError, _ALIGN_FIELDS, _CONTRACT_KEYS, _CTRL_RE, _HEX_RE,
     _LOCAL_QUOTA_SOURCES, _MODEL_TIERS, _SAFE_ARG_RE, _SHA256_RE, _SIZE_BUDGET_PCT,
@@ -268,6 +269,14 @@ def _auth_reviewers(task: Dict[str, Any]) -> Set[str]:
     return {str(task["submitter"])} | {str(r) for r in (task.get("reviewers") or [])}
 
 
+def _all_v2_peers(state: Dict[str, Any]) -> bool:
+    return not any(
+        m.get("opt_in") and m.get("status") == "active"
+        and int((state.get("caps", {}).get(mid) or {}).get("proto", 1)) < PROTO_VERSION
+        for mid, m in state["members"].items()
+    )
+
+
 def _check_brief_if_present(
     task: Dict[str, Any], wp: Optional[pathlib.Path]
 ) -> None:
@@ -285,6 +294,7 @@ def cmd_init(args: argparse.Namespace) -> Dict[str, Any]:
     member_id = _check_id(args.member, "member_id")
     explicit_tid = _check_id(args.team_id, "team_id") if args.team_id is not None else None
     full_ref = f"refs/heads/{_check_branch_name(args.ref.removeprefix('refs/heads/'))}"
+    _require(full_ref != HEARTBEAT_REF, "BAD_REF", "coordination ref cannot collide with heartbeat branch")
     if not rp.exists():
         rp.mkdir(parents=True, exist_ok=True)
         _git(None, ["init", "--bare", str(rp)], check=True)
@@ -719,13 +729,18 @@ def _evaluate_claim_candidate(
     if not saw_tier_ok or budget_bp > max_usable:
         return (None, "TIER_MISMATCH" if not saw_tier_ok else "INSUFFICIENT_QUOTA", None)
     if is_renewal and existing:
-        return (dict(existing, expires_at=_fmt_iso(now + lease_sec), lease_sec=lease_sec), "renewed", None)
+        renewed = dict(existing, expires_at=_fmt_iso(now + lease_sec))
+        if _all_v2_peers(state):
+            renewed["lease_sec"] = lease_sec
+        return (renewed, "renewed", None)
     cl_obj: Dict[str, Any] = {
         "schema": TEAM_SCHEMA, "task_id": tid, "claim_id": claim_id, "epoch": next_epoch, "member_id": mid,
         "member_epoch": int(member["epoch"]), "state": "active", "claimed_at": _fmt_iso(now),
-        "expires_at": _fmt_iso(now + lease_sec), "lease_sec": lease_sec,
+        "expires_at": _fmt_iso(now + lease_sec),
         "branch": _check_branch_name(f"{task['branch_prefix']}{tid}-e{next_epoch}"), "reserved_bp": budget_bp,
     }
+    if _all_v2_peers(state):
+        cl_obj["lease_sec"] = lease_sec
     if eff_base:
         cl_obj["base_oid"] = eff_base
     if prev_branch and prev_commit_oid:
@@ -885,6 +900,7 @@ def cmd_block(args: argparse.Namespace) -> Dict[str, Any]:
         _require(claim["member_id"] == mid and (not rec.get("claim_id") or rec["claim_id"] == claim["claim_id"]),
                  "FENCED", "claim ownership mismatch", 3)
         _require(now <= (_parse_ts(claim.get("expires_at")) or 0.0), "LEASE_LOST", "claim expired before block", 3)
+        _require(claim.get("wait") is None, "ALREADY_BLOCKED", "claim already awaiting answer", 3)
         _require(_auth_reviewers(task) - {mid}, "NO_ELIGIBLE_ANSWERER", "no reviewer other than claimant", 3)
         frozen = int(claim.get("frozen_sec") or 0)
         window = min(BLOCK_WINDOW_SEC, BLOCK_TOTAL_SEC - frozen)
@@ -1054,10 +1070,14 @@ def cmd_review(args: argparse.Namespace) -> Dict[str, Any]:
     mech_v, contract_ok, ch_files, total_ch, mech_reason, base_oid = verify_commit_in_repo(
         repo_dir, task, commit_oid, pinned_base_oid=claim.get("base_oid") or res.get("base_oid"),
         allow_gitlinks=bool(task.get("allow_gitlinks", False)))
+    acc_items = task.get("acceptance") or []
+    if mech_v == "BLOCK":
+        return {"ok": False, "error": "MECH_BLOCKED", "task_id": tid, "epoch": int(res["epoch"]),
+                "commit_oid": commit_oid, "mech_verdict": mech_v, "mech_reason": mech_reason,
+                "profile_status": "skipped", "checks": {it["id"]: "skipped" for it in acc_items}}
     profiles, prof_name = load_verify_profiles(git_dir), task.get("verify_profile")
     _require(not prof_name or prof_name in profiles, "PROFILE_UNKNOWN", f"local verify_profile missing: {prof_name}", 3)
     prof_cfg = profiles.get(prof_name) if prof_name else None
-    acc_items = task.get("acceptance") or []
     for it in acc_items:
         _require(not it.get("check") or it["check"] in profiles,
                  "PROFILE_UNKNOWN", f"local check profile missing: {it.get('check')}", 3)
@@ -1071,7 +1091,8 @@ def cmd_review(args: argparse.Namespace) -> Dict[str, Any]:
         return {"ok": False, "error": "DIFF_ACK_REQUIRED", "task_id": tid, "commit_oid": commit_oid,
                 "needs_human_diff_review": True, "risk_reasons": risk_reasons, "mech_verdict": mech_v}
     prof_res, checks = None, {it["id"]: "skipped" for it in acc_items}
-    if prof_cfg or any(it.get("check") for it in acc_items):
+    run_tests = bool(args.run_local_tests or prof_cfg or any(it.get("check") for it in acc_items))
+    if run_tests and (prof_cfg or any(it.get("check") for it in acc_items)):
         created_wt = False
         with tempfile.TemporaryDirectory(prefix="swarm-rev-wt-") as wt_tmp:
             wt_p = pathlib.Path(wt_tmp) / "wt"

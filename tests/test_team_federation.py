@@ -1404,6 +1404,69 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         self.assertIn("PEER_UPGRADE_REQUIRED", err_pg)
         self.assertIn("v1-node", err_pg)
 
+        # P0-3: submit --repo-dir (no other V2 flags) blocked by active v1 peer; pure v1 claim omits lease_sec
+        rc_b2, _, err_b2 = _team_cli(
+            "submit", "--team-repo", str(self.clone_a), "--task-id", "v2-base-only", "--repo", "app-core",
+            "--repo-dir", str(work), "--base-ref", "main", "--now", self.now,
+        )
+        self.assertEqual(rc_b2, 3)
+        self.assertIn("PEER_UPGRADE_REQUIRED", err_b2)
+        self.assertEqual(_team_cli(
+            "submit", "--team-repo", str(self.clone_a), "--task-id", "v1-pure", "--repo", "app-core",
+            "--write-scope", "app-core:docs/", "--now", self.now,
+        )[0], 0)
+        rc_cv1, out_cv1, err_cv1 = _team_cli(
+            "claim", "--team-repo", str(self.clone_c), "--task-id", "v1-pure", "--now", self.now,
+        )
+        self.assertEqual(rc_cv1, 0, err_cv1)
+        self.assertNotIn("lease_sec", json.loads(out_cv1)["claim"])
+
+        # P1-C: bad claim.branch rejected on load; init --ref team-heartbeats rejected
+        self.assertFalse(ts._validate_loaded_record("claims", "t", {
+            "schema": 1, "task_id": "t", "claim_id": "a" * 32, "epoch": 1, "member_id": "dev-b",
+            "member_epoch": 1, "state": "active", "claimed_at": self.now, "expires_at": self.future_reset,
+            "branch": "+refs/heads/main:refs/heads/evil", "reserved_bp": 500,
+        }))
+        rc_hb_ref, _, err_hb_ref = _team_cli(
+            "init", "--team-repo", str(self.root / "hb-coll.git"), "--member", "dev-x", "--ref", "team-heartbeats",
+        )
+        self.assertEqual(rc_hb_ref, 2)
+        self.assertIn("BAD_REF", err_hb_ref)
+
+        # P1-B: review short-circuits on mech BLOCK without executing verify_profile
+        marker = self.root / "should_not_exist.flag"
+        prof_m = json.dumps({"schema": 1, "profiles": {"probe": {
+            "argv": ["{python}", "-B", "-c", f"import pathlib; pathlib.Path({str(marker)!r}).write_text('ran')"],
+            "timeout_sec": 30, "repos": ["app-core"], "gate_paths": [],
+        }}}) + "\n"
+        sit._io.atomic_write_text_durable(str(prof_p), prof_m, mode=0o600)
+        # Reclaim v1-pure? Better: submit a v1 task with symlink commit on separate task
+        self.assertEqual(_team_cli(
+            "submit", "--team-repo", str(self.clone_a), "--task-id", "sym-rev", "--repo", "app-core",
+            "--base-ref", base_sha, "--write-scope", "app-core:src/", "--now", self.now,
+        )[0], 0)
+        rc_sr, out_sr, _ = _team_cli(
+            "claim", "--team-repo", str(self.clone_b), "--task-id", "sym-rev", "--now", self.now,
+        )
+        self.assertEqual(rc_sr, 0)
+        sr_cl = json.loads(out_sr)["claim"]
+        _git_run(work, "checkout", "-B", sr_cl["branch"], base_sha)
+        os.symlink("README.md", str(work / "src" / "bad_sym"))
+        _git_run(work, "add", ".")
+        _git_run(work, "commit", "-m", "sym")
+        sym_sha = _git_run(work, "rev-parse", "HEAD")
+        self.assertEqual(_team_cli(
+            "complete", "--team-repo", str(self.clone_b), "--task-id", "sym-rev",
+            "--commit", sym_sha, "--now", self.now,
+        )[0], 0)
+        rc_rm, out_rm, _ = _team_cli(
+            "review", "--team-repo", str(self.clone_a), "--task-id", "sym-rev",
+            "--repo-dir", str(work), "--now", self.now,
+        )
+        self.assertEqual(rc_rm, 3)
+        self.assertEqual(json.loads(out_rm)["error"], "MECH_BLOCKED")
+        self.assertFalse(marker.exists())
+
     def test_p3_heartbeats_and_async_qa_freeze(self) -> None:
         from swarm_it_lib import team_store as ts
         self.assertEqual(self._adv(self.clone_b, "dev-b", 90, 10, 50)[0], 0)
@@ -1459,7 +1522,7 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         self.assertTrue(st_rw["ok"])
         self.assertEqual(st_rw["heartbeats_note"], "rewind")
 
-        # block freezes lease for 24h keeping state=active
+        # block freezes lease for 24h keeping state=active; double block without answer rejected (P1-A)
         rc_bk, out_bk, err_bk = _team_cli(
             "block", "--team-repo", str(self.clone_b), "--task-id", "qa-task",
             "--question", "Use option A or B?", "--option", "A", "--option", "B",
@@ -1467,6 +1530,12 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         )
         self.assertEqual(rc_bk, 0, err_bk)
         self.assertEqual(json.loads(out_bk)["status"], "blocked")
+        rc_bk2, _, err_bk2 = _team_cli(
+            "block", "--team-repo", str(self.clone_b), "--task-id", "qa-task",
+            "--question", "Duplicate unanswered?", "--now", self.now,
+        )
+        self.assertEqual(rc_bk2, 3)
+        self.assertIn("ALREADY_BLOCKED", err_bk2)
 
         # Past original lease + skew + 60s: dev-c STILL cannot steal
         after_orig = (self.now_dt + dt.timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")

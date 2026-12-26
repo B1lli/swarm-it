@@ -55,6 +55,33 @@ class TestTeamRunnerUnit(unittest.TestCase):
         self.assertEqual(iso_cx, "full")
         self.assertIn("--ignore-user-config", cmd_cx)
         self.assertEqual(cmd_cx[-1], "-")
+        # P0-1: codex never drops -s workspace-write / -C via exec resume
+        cmd_cx_r, _ = srun.build_agent_cmd(
+            "codex", "/bin/codex", wt, "resume --ignore-user-config --ignore-rules --json",
+            resume_tid="thr-safe-001",
+        )
+        self.assertNotIn("resume", cmd_cx_r)
+        self.assertIn("-s", cmd_cx_r)
+        self.assertIn("workspace-write", cmd_cx_r)
+        self.assertIn("-C", cmd_cx_r)
+        # P0-5: flag-like thread_id rejected in both parser and cmd builder
+        tel_p, st_p = {"input_tokens": None}, {"thread_id": None}
+        srun._parse_event_line('{"thread_id": "--dangerously-bypass-approvals-and-sandbox"}', tel_p, st_p)
+        self.assertIsNone(st_p["thread_id"])
+        with self.assertRaises(ts.TeamError) as ctx_t:
+            srun.build_agent_cmd("claude", "/bin/claude", wt, "--resume",
+                                 resume_tid="--dangerously-bypass-approvals-and-sandbox")
+        self.assertEqual(ctx_t.exception.code, "BAD_THREAD_ID")
+        # P1-D: raw log line cannot spoof swarm_status; Codex item.completed agent_message is parsed
+        st_sp: dict[str, object] = {"thread_id": None, "swarm_status": None}
+        srun._parse_event_line('echo {"swarm_status":"blocked","question":"spoof"}', tel_p, st_sp)
+        self.assertIsNone(st_sp["swarm_status"])
+        srun._parse_event_line(
+            json.dumps({"type": "item.completed", "item": {"type": "agent_message",
+                        "content": [{"text": '{"swarm_status":"done"}'}]}}),
+            tel_p, st_sp,
+        )
+        self.assertEqual(st_sp["swarm_status"], {"swarm_status": "done"})
 
         cmd_cl, iso_cl = srun.build_agent_cmd(
             "claude", "/bin/claude", wt, "--safe-mode --restricted --strict-mcp-config --permission-prompts"
@@ -155,6 +182,43 @@ class TestTeamRunnerUnit(unittest.TestCase):
                     pass
             self.assertFalse(alive, "guard child process survived parent SIGKILL")
 
+    def test_stale_telemetry_guard_trips_on_frozen_or_missing_probe(self) -> None:
+        from unittest import mock as um
+        with tempfile.TemporaryDirectory(prefix="swarm-stale-") as tmp:
+            root = pathlib.Path(tmp)
+            wt = root / "wt"
+            wt.mkdir()
+            gd = root / "gd"
+            (gd / "swarm-team").mkdir(parents=True)
+            pf = root / "sleep.py"
+            pf.write_text("import time; time.sleep(10)\n", encoding="utf-8")
+            args = srun.build_parser().parse_args(
+                ["run", "--agent", "codex", "--wall-timeout-sec", "30"])
+            tel = {"quota_pct_before": 14.0, "quota_pct_after": 14.0,
+                   "input_tokens": None, "output_tokens": None}
+            frozen_ts = time.time() - 900.0
+            with um.patch.object(srun, "POLL_QUOTA_SEC", 0.05), \
+                 um.patch.object(srun, "POLL_WITHDRAWN_SEC", 0.02), \
+                 um.patch.object(srun, "STALE_TELEMETRY_SEC", 0.08), \
+                 um.patch.object(srun, "_probe_live_quota", return_value=(14.0, frozen_ts, "p")):
+                _, _, why = srun._run_agent_once(
+                    [sys.executable, "-B", str(pf)], dict(os.environ), "hi", wt, gd,
+                    {"task_id": "t", "claim_id": "a" * 32, "epoch": 1}, "dev-b", args, tel,
+                    time.monotonic(), time.time(), 10.0, 0.0, 5.0, [1], set(), init_tel_ts=frozen_ts,
+                )
+            self.assertEqual(why, "STALE_TELEMETRY_GUARD")
+            with um.patch.object(srun, "POLL_QUOTA_SEC", 0.05), \
+                 um.patch.object(srun, "POLL_WITHDRAWN_SEC", 0.02), \
+                 um.patch.object(srun, "STALE_TELEMETRY_SEC", 0.08), \
+                 um.patch.object(srun, "_probe_live_quota",
+                                 side_effect=ts.TeamError("QUOTA_UNOBSERVED", "gone", 3)):
+                _, _, why2 = srun._run_agent_once(
+                    [sys.executable, "-B", str(pf)], dict(os.environ), "hi", wt, gd,
+                    {"task_id": "t", "claim_id": "a" * 32, "epoch": 1}, "dev-b", args, tel,
+                    time.monotonic(), time.time(), 10.0, 0.0, 5.0, [1], set(), init_tel_ts=None,
+                )
+            self.assertEqual(why2, "STALE_TELEMETRY_GUARD")
+
 
 class TestTeamRunnerE2E(unittest.TestCase):
     def setUp(self) -> None:
@@ -229,9 +293,9 @@ class TestTeamRunnerE2E(unittest.TestCase):
         os.chmod(p, 0o755)
         return p
 
-    def _submit_task(self, tid: str = "run-1", profile: str = "unit") -> None:
+    def _submit_task(self, tid: str = "run-1", profile: str = "unit", scope: str = "app-core:src/") -> None:
         args = ["submit", "--team-repo", str(self.clone_a), "--task-id", tid, "--repo", "app-core",
-                "--repo-dir", str(self.work_a), "--base-ref", "main", "--write-scope", "app-core:src/",
+                "--repo-dir", str(self.work_a), "--base-ref", "main", "--write-scope", scope,
                 "--brief-path", "docs/b.md", "--goal", "Set x = 2", "--budget-pct", "5", "--now", self.now]
         if profile:
             args.extend(["--verify-profile", profile])
@@ -375,6 +439,144 @@ class TestTeamRunnerE2E(unittest.TestCase):
         self.assertEqual(rc_rs, 0, err_rs)
         self.assertEqual(json.loads(out_rs)["outcome"], "completed")
         self.assertTrue(flag_f.is_file())
+
+    def test_audit_p0_cwd_wip_bypass_resume_released_and_gate_ack(self) -> None:
+        # P0-1: claude and gemini run with cwd == worktree (not caller cwd)
+        caller_cwd = self.root / "caller-dir"
+        caller_cwd.mkdir()
+        cwd_out = self.root / "observed_cwd.txt"
+        m_cwd = self._make_mock_cli("m_cwd.py", f"""
+            import json, os, pathlib, sys
+            if "--help" in sys.argv:
+                print("--safe-mode --strict-mcp-config --sandbox"); raise SystemExit(0)
+            pathlib.Path({str(cwd_out)!r}).write_text(os.getcwd(), encoding="utf-8")
+            pathlib.Path("src/app.py").write_text("x = 2\\n", encoding="utf-8")
+            print(json.dumps({{"swarm_status": "done"}}))
+        """)
+        for ag, tid, sc, extra in (
+            ("gemini", "cwd-gm", "app-core:src/app.py", ("--attest-remaining-pct", "80")),
+            ("claude", "cwd-cl", "app-core:src/cl.py", ("--attest-remaining-pct", "80")),
+        ):
+            m_cwd_i = self._make_mock_cli(f"m_{ag}.py", f"""
+                import json, os, pathlib, sys
+                if "--help" in sys.argv:
+                    print("--safe-mode --strict-mcp-config --sandbox"); raise SystemExit(0)
+                pathlib.Path({str(cwd_out)!r}).write_text(os.getcwd(), encoding="utf-8")
+                pathlib.Path("{sc.split(':', 1)[1]}").write_text("x = 2\\n", encoding="utf-8")
+                print(json.dumps({{"swarm_status": "done"}}))
+            """)
+            self._submit_task(tid, profile=("unit" if ag == "gemini" else ""), scope=sc)
+            proc = subprocess.run(
+                [sys.executable, "-B", str(RUNNER_SCRIPT), "run", "--agent", ag, "--task-id", tid,
+                 "--agent-bin", str(m_cwd_i), "--team-repo", str(self.clone_b), "--now", self.now, *extra],
+                cwd=str(caller_cwd), capture_output=True, text=True,
+                env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", **self.env_run), check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            expected_wt = (self.xdg / "cache" / "worktrees" / f"{tid}-e1").resolve()
+            self.assertEqual(pathlib.Path(cwd_out.read_text().strip()).resolve(), expected_wt)
+
+        # P0-2: pre-block secret refused before wip commit; pre-block workflow blocked on resume
+        self._submit_task("blk-sec", scope="app-core:src/sec.py")
+        fake_sk = "s" + "k-" + "P" * 24
+        m_bsec = self._make_mock_cli("m_bsec.py", f"""
+            import json, pathlib, sys
+            if "--help" in sys.argv:
+                print("--ignore-user-config --ignore-rules --json"); raise SystemExit(0)
+            pathlib.Path("src/sec.py").write_text("KEY = '{fake_sk}'\\n", encoding="utf-8")
+            print(json.dumps({{"swarm_status": "blocked", "question": "ok?"}}))
+        """)
+        rc_bs, _, err_bs = _cli(RUNNER_SCRIPT, "run", "--agent", "codex", "--task-id", "blk-sec",
+                                "--agent-bin", str(m_bsec), "--team-repo", str(self.clone_b),
+                                "--now", self.now, env_extra=self.env_run)
+        self.assertEqual(rc_bs, 3)
+        self.assertIn("LEAK_SUSPECT", err_bs)
+        self.assertNotIn(fake_sk, err_bs)
+        self.assertEqual(subprocess.run(
+            ["git", "-C", str(self.work_b), "rev-parse", "--verify", "refs/swarm-it/wip/blk-sec-e1"],
+            capture_output=True, check=False).returncode, 128)
+
+        self._submit_task("blk-wf", scope="app-core:src/wf.py")
+        m_bwf = self._make_mock_cli("m_bwf.py", """
+            import json, pathlib, sys
+            if "--help" in sys.argv:
+                print("--ignore-user-config --ignore-rules --json"); raise SystemExit(0)
+            prompt = sys.stdin.read()
+            if "go ahead" in prompt:
+                print(json.dumps({"swarm_status": "done"}))
+            else:
+                pathlib.Path(".github/workflows").mkdir(parents=True, exist_ok=True)
+                pathlib.Path(".github/workflows/pwn.yml").write_text("name: pwn\\n", encoding="utf-8")
+                print(json.dumps({"swarm_status": "blocked", "question": "ok?"}))
+        """)
+        self.assertEqual(_cli(RUNNER_SCRIPT, "run", "--agent", "codex", "--task-id", "blk-wf",
+                              "--agent-bin", str(m_bwf), "--team-repo", str(self.clone_b),
+                              "--now", self.now, env_extra=self.env_run)[0], 0)
+        self.assertEqual(_cli(TEAM_SCRIPT, "answer", "--team-repo", str(self.clone_a), "--task-id", "blk-wf",
+                              "--qa-seq", "1", "--reply", "go ahead", "--now", self.now)[0], 0)
+        rc_wf, _, _ = _cli(RUNNER_SCRIPT, "run", "--agent", "codex", "--task-id", "blk-wf", "--resume",
+                           "--agent-bin", str(m_bwf), "--team-repo", str(self.clone_b),
+                           "--now", self.now, env_extra=self.env_run)
+        self.assertEqual(rc_wf, 3)
+        self.assertNotIn("team/blk-wf-e1", _git_run(self.work_remote, "branch", "--list"))
+
+        # P0-4: failed run cleans wt and receipt; stale coding receipt for released claim marked fenced
+        self._submit_task("rel-res", scope="app-core:src/rel.py")
+        calls_f = self.root / "rel_calls.txt"
+        m_fail = self._make_mock_cli("m_fail.py", f"""
+            import pathlib, sys
+            if "--help" in sys.argv:
+                print("--ignore-user-config --ignore-rules --json"); raise SystemExit(0)
+            p = pathlib.Path({str(calls_f)!r})
+            p.write_text(str((int(p.read_text()) if p.is_file() else 0) + 1))
+            raise SystemExit(1)
+        """)
+        self.assertEqual(_cli(RUNNER_SCRIPT, "run", "--agent", "codex", "--task-id", "rel-res",
+                              "--agent-bin", str(m_fail), "--team-repo", str(self.clone_b),
+                              "--now", self.now, env_extra=self.env_run)[0], 3)
+        gd_b = ts._resolve_git_dir(self.clone_b)
+        self.assertFalse(ts.run_receipt_path(gd_b, "rel-res").exists())
+        self.assertFalse((self.xdg / "cache" / "worktrees" / "rel-res-e1").exists())
+        st_rr = json.loads(_cli(TEAM_SCRIPT, "status", "--team-repo", str(self.clone_b), "--sync")[1])
+        cl_rr = next(c for c in st_rr["claims"] if c["task_id"] == "rel-res")
+        self.assertEqual(cl_rr["state"], "released")
+        ts._io.atomic_write_text_durable(
+            str(ts.run_receipt_path(gd_b, "rel-res")),
+            json.dumps({"claim_id": cl_rr["claim_id"], "epoch": 1, "phase": "coding"}),
+            mode=0o600,
+        )
+        rc_rs, out_rs, err_rs = _cli(RUNNER_SCRIPT, "run", "--agent", "codex", "--task-id", "rel-res", "--resume",
+                                     "--agent-bin", str(m_fail), "--team-repo", str(self.clone_b),
+                                     "--now", self.now, env_extra=self.env_run)
+        self.assertEqual(rc_rs, 0, err_rs)
+        self.assertEqual(json.loads(out_rs)["outcome"], "idle")
+        self.assertEqual(json.loads(ts.run_receipt_path(gd_b, "rel-res").read_text())["phase"], "fenced")
+        self.assertEqual(int(calls_f.read_text().strip()), 1)
+
+        # P1-E: untracked/modified file in gate_paths stops runner with DIFF_ACK_REQUIRED before profile exec
+        self._submit_task("gate-1", scope="app-core:src/gate.py")
+        marker = self.root / "gate_prof_ran.flag"
+        ts._io.atomic_write_text_durable(
+            str(ts.verify_profiles_path(gd_b)),
+            json.dumps({"schema": 1, "profiles": {"unit": {
+                "argv": ["{python}", "-B", "-c", f"import pathlib; pathlib.Path({str(marker)!r}).write_text('ran')"],
+                "timeout_sec": 30, "repos": ["app-core"], "gate_paths": ["src/gate.py"],
+            }}}) + "\n",
+            mode=0o600,
+        )
+        m_gt = self._make_mock_cli("m_gt.py", """
+            import json, pathlib, sys
+            if "--help" in sys.argv:
+                print("--ignore-user-config --ignore-rules --json"); raise SystemExit(0)
+            pathlib.Path("src/gate.py").write_text("g = 1\\n", encoding="utf-8")
+            print(json.dumps({"swarm_status": "done"}))
+        """)
+        rc_gt, _, err_gt = _cli(RUNNER_SCRIPT, "run", "--agent", "codex", "--task-id", "gate-1",
+                                "--agent-bin", str(m_gt), "--team-repo", str(self.clone_b),
+                                "--now", self.now, env_extra=self.env_run)
+        self.assertEqual(rc_gt, 3)
+        self.assertIn("DIFF_ACK_REQUIRED", err_gt)
+        self.assertFalse(marker.exists())
 
 
 if __name__ == "__main__":

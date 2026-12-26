@@ -48,6 +48,7 @@ STALE_TELEMETRY_SEC = 600.0
 POLL_WITHDRAWN_SEC = 2.0
 POLL_QUOTA_SEC = 60.0
 _VER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+_SAFE_TID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 _RETRY_AFTER_RE = re.compile(r"retry[-_ ]after[\"'\s:=]+(\d+)", re.I)
 _SWARM_JSON_RE = re.compile(r'\{[^{}]*"swarm_status"\s*:\s*"(?:done|blocked)"[^{}]*\}')
 
@@ -128,9 +129,10 @@ def build_agent_cmd(
     agent: str, agent_bin: str, wt: pathlib.Path, help_txt: str,
     *, model: Optional[str] = None, resume_tid: Optional[str] = None,
 ) -> Tuple[List[str], str]:
+    _ts._require(not resume_tid or _SAFE_TID_RE.match(resume_tid), "BAD_THREAD_ID", "unsafe resume thread_id", 2)
     if agent == "codex":
-        cmd = ([agent_bin, "exec", "resume", resume_tid, "--json"] if (resume_tid and "resume" in help_txt)
-               else [agent_bin, "exec", "--json", "-s", "workspace-write", "-C", str(wt)])
+        # Never use `codex exec resume`: it drops -C and -s workspace-write; pass qa in prompt instead.
+        cmd = [agent_bin, "exec", "--json", "-s", "workspace-write", "-C", str(wt)]
         if model:
             cmd.extend(["-m", model])
         opt_flags = [f for f in ("--ignore-user-config", "--ignore-rules") if f in help_txt]
@@ -276,17 +278,19 @@ def _parse_event_line(line: str, tel: Dict[str, Any], state: Dict[str, Any]) -> 
         m = _RETRY_AFTER_RE.search(line)
         if m:
             state["retry_after"] = min(120.0, float(m.group(1)))
-    _extract_swarm_status(line, state)
     try:
         obj = json.loads(line)
     except ValueError:
         return
     if not isinstance(obj, dict):
         return
+    if obj.get("swarm_status") in ("done", "blocked"):
+        state["swarm_status"] = obj
     for tk in ("thread_id", "session_id"):
-        if isinstance(obj.get(tk), str) and obj[tk]:
-            state["thread_id"] = obj[tk]
-    msg = obj.get("message")
+        tv = obj.get(tk)
+        if isinstance(tv, str) and _SAFE_TID_RE.match(tv):
+            state["thread_id"] = tv
+    msg, item = obj.get("message"), obj.get("item")
     usage = obj.get("usage") or (msg.get("usage") if isinstance(msg, dict) else None)
     if isinstance(usage, dict):
         in_t, out_t = usage.get("input_tokens"), usage.get("output_tokens")
@@ -299,9 +303,14 @@ def _parse_event_line(line: str, tel: Dict[str, Any], state: Dict[str, Any]) -> 
         for src_v, key in ((c_read, "cached_tokens"), (out_t, "output_tokens"), (reas_t, "reasoning_tokens")):
             if _ts._is_int(src_v):
                 tel[key] = (tel[key] or 0) + src_v
-    txt = obj.get("text") or obj.get("result") or ""
-    if isinstance(txt, str):
-        _extract_swarm_status(txt, state)
+    texts = [v for v in (obj.get("text"), obj.get("result")) if isinstance(v, str)]
+    if isinstance(item, dict) and item.get("type") == "agent_message":
+        if isinstance(item.get("text"), str):
+            texts.append(item["text"])
+        texts.extend(c["text"] for c in (item.get("content") or []) if isinstance(c, dict)
+                     and isinstance(c.get("text"), str))
+    for t in texts:
+        _extract_swarm_status(t, state)
 
 
 def _send_hb(
@@ -317,10 +326,11 @@ def _send_hb(
 
 
 def _run_agent_once(
-    cmd: Sequence[str], env: Dict[str, str], prompt: str, git_dir: pathlib.Path, claim: Dict[str, Any],
-    member_id: str, args: argparse.Namespace, tel: Dict[str, Any], start_wall: float, start_epoch: float,
-    q_floor: float, burned_pct: float, task_budget: float, hb_seq: List[int], seen_other: Set[str],
-) -> Tuple[int, Dict[str, Any], bool]:
+    cmd: Sequence[str], env: Dict[str, str], prompt: str, wt: pathlib.Path, git_dir: pathlib.Path,
+    claim: Dict[str, Any], member_id: str, args: argparse.Namespace, tel: Dict[str, Any],
+    start_wall: float, start_epoch: float, q_floor: float, burned_pct: float, task_budget: float,
+    hb_seq: List[int], seen_other: Set[str], init_tel_ts: Optional[float] = None,
+) -> Tuple[int, Dict[str, Any], Optional[str]]:
     state: Dict[str, Any] = {"thread_id": None, "rate_limited": False, "retry_after": 60.0, "swarm_status": None}
     aborted_reason: Optional[str] = None
     with tempfile.NamedTemporaryFile("wb", prefix="swarm-prompt-", delete=False) as pfh:
@@ -329,7 +339,7 @@ def _run_agent_once(
     os.chmod(prompt_path, 0o600)
     guard_cmd = [sys.executable, "-B", str(pathlib.Path(__file__).resolve()), "_guard", str(prompt_path), *cmd]
     proc = subprocess.Popen(guard_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, env=env, bufsize=0)
+                            stderr=subprocess.STDOUT, env=env, cwd=str(wt), bufsize=0)
     total_b = [0]
 
     def _reader() -> None:
@@ -344,7 +354,8 @@ def _run_agent_once(
 
     rt = threading.Thread(target=_reader, daemon=True)
     rt.start()
-    last_q, last_hb, last_tel_ts = time.monotonic(), 0.0, time.monotonic()
+    last_q, last_hb = time.monotonic(), 0.0
+    last_seen_tel, last_tel_ts = init_tel_ts, time.monotonic()
     try:
         while proc.poll() is None:
             now_m = time.monotonic()
@@ -362,16 +373,19 @@ def _run_agent_once(
                     live, tel_ts, _ = _probe_live_quota(
                         args.agent, q_floor, args.now, args.attest_remaining_pct, args.agent_home)
                     tel["quota_pct_after"] = live
-                    last_tel_ts = now_m if tel_ts is not None else last_tel_ts
+                    if (tel_ts is not None and (time.time() - tel_ts) <= STALE_TELEMETRY_SEC
+                            and (last_seen_tel is None or tel_ts > last_seen_tel)):
+                        last_seen_tel, last_tel_ts = tel_ts, now_m
                     spent = burned_pct + max(0.0, (tel["quota_pct_before"] or live) - live)
                     if live <= q_floor or spent > args.max_burn_pct:
                         aborted_reason = "QUOTA_FLOOR_OR_BURN_CAP"
                         break
-                    if (now_m - last_tel_ts) > STALE_TELEMETRY_SEC and (live - q_floor) < (2.0 * task_budget):
-                        aborted_reason = "STALE_TELEMETRY_GUARD"
-                        break
                 except _ts.TeamError:
                     pass
+                cur_rem = float(tel["quota_pct_after"] if tel.get("quota_pct_after") is not None else 0.0)
+                if (now_m - last_tel_ts) > STALE_TELEMETRY_SEC and (cur_rem - q_floor) < (2.0 * task_budget):
+                    aborted_reason = "STALE_TELEMETRY_GUARD"
+                    break
             time.sleep(POLL_WITHDRAWN_SEC)
         if aborted_reason:
             if proc.stdin:
@@ -382,10 +396,11 @@ def _run_agent_once(
                 proc.kill()
                 proc.wait(timeout=5.0)
         rt.join(timeout=2.0)
-        return (int(proc.returncode or 0), state, bool(aborted_reason))
+        return (int(proc.returncode or 0), state, aborted_reason)
     finally:
-        if proc.stdin and not proc.stdin.closed:
-            proc.stdin.close()
+        for stream in (proc.stdin, proc.stdout):
+            if stream and not stream.closed:
+                stream.close()
         _ts._unlink_quiet(prompt_path)
 
 
@@ -462,6 +477,26 @@ def _push_and_complete(
     _send_hb(git_dir, claim, mid, "done", hb_seq + 1, float(tel.get("wall_sec") or 0.0), tel, "completed and pushed")
 
 
+def _fail_and_cleanup(
+    git_dir: pathlib.Path, repo_p: pathlib.Path, wt: pathlib.Path, team_common: List[str],
+    claim: Dict[str, Any], start_oid: str, tel: Dict[str, Any], now_iso: Optional[str],
+    hb_seq: int, mid: str, step: str,
+) -> None:
+    rc_f, fd = _call_json_cli(TEAM_SCRIPT, [
+        "complete", *team_common, "--task-id", claim["task_id"], "--claim-id", claim["claim_id"],
+        "--epoch", str(claim["epoch"]), "--commit", start_oid, "--status", "failed",
+        "--telemetry-json", json.dumps(tel), *(["--now", now_iso] if now_iso else [])])
+    if rc_f == 0:
+        _ts._unlink_quiet(_ts.run_receipt_path(git_dir, str(claim["task_id"])))
+    else:
+        print(json.dumps({"ok": False, "error": fd.get("error", "COMPLETE_FAILED"),
+                          "message": fd.get("message", "failed settlement failed")}), file=sys.stderr)
+        _save_run_receipt(git_dir, str(claim["task_id"]), {
+            "claim_id": claim["claim_id"], "epoch": claim["epoch"], "phase": "fenced"})
+    _ts._git(None, ["worktree", "remove", "--force", "--force", "--", str(wt)], work_tree=repo_p, check=False)
+    _send_hb(git_dir, claim, mid, "failed", hb_seq + 1, float(tel.get("wall_sec") or 0.0), tel, step[:120])
+
+
 def _select_candidate(
     args: argparse.Namespace, git_dir: pathlib.Path, status_d: Dict[str, Any], mid: str
 ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
@@ -476,8 +511,12 @@ def _select_candidate(
         tid = str(t["task_id"])
         rec = _ts._read_json_opt(_ts.run_receipt_path(git_dir, tid)) if args.resume else None
         if rec and rec.get("phase") in ("pushing", "blocked", "coding"):
-            cl = claims.get(tid)
-            if not cl or cl.get("claim_id") != rec.get("claim_id") or cl.get("member_id") != mid:
+            cl, res = claims.get(tid), results.get(tid)
+            own = cl and cl.get("claim_id") == rec.get("claim_id") and cl.get("member_id") == mid
+            done_match = (rec.get("phase") == "pushing" and own and cl.get("state") == "done"
+                          and res and res.get("claim_id") == rec.get("claim_id")
+                          and res.get("commit_oid") == rec.get("commit_oid"))
+            if not (own and (cl.get("state") == "active" or done_match)):
                 _save_run_receipt(git_dir, tid, dict(rec, phase="fenced"))
                 continue
             if rec.get("phase") == "blocked":
@@ -515,7 +554,7 @@ def _run_one(
     member_rec = next((m for m in status_d.get("members") or [] if m["id"] == mid), None)
     _ts._require(member_rec is not None, "MEMBER_MISSING", f"member {mid} not advertised", 3)
     floor_pct = max(10.0, float((status_d.get("team") or {}).get("reserve_floor_pct") or 10.0))
-    live_before, _, pool_id = _probe_live_quota(
+    live_before, tel_ts_init, pool_id = _probe_live_quota(
         args.agent, floor_pct, args.now, args.attest_remaining_pct, args.agent_home)
     _check_host_headroom()
     env = build_agent_env(args.agent, bin_dir, args.agent_home)
@@ -573,6 +612,7 @@ def _run_one(
     wt = _io.xdg_cache_dir() / "worktrees" / f"{tid}-e{claim['epoch']}"
     start_oid = str(pkt["work"]["start_oid"] or target_task.get("base_oid")
                     or _ts.resolve_base_oid_for_submit(repo_p, str(target_task["base_ref"])))
+    check_base_oid = str(pkt["work"]["base_oid"] or target_task.get("base_oid") or start_oid)
     if not (res_rec and wt.is_dir()):
         if wt.exists():
             _ts._git(None, ["worktree", "remove", "--force", "--force", "--", str(wt)], work_tree=repo_p, check=False)
@@ -592,20 +632,20 @@ def _run_one(
     _save_run_receipt(git_dir, tid, {"claim_id": claim["claim_id"], "epoch": claim["epoch"], "phase": "coding",
                                      "worktree": str(wt), "admin_dir": str(admin_dir), "start_oid": start_oid})
     win = _io.AdaptiveWindow(initial=2.0, max_limit=4.0, backoff_factor=0.8)
-    repair_tail, swarm_st, aborted, last_tid, rc_a = "", None, False, None, 0
+    repair_tail, swarm_st, abort_why, last_tid, rc_a = "", None, None, None, 0
     blocked_at = _ts._parse_ts((res_rec or {}).get("blocked_at"))
-    use_native_resume = bool(res_rec and res_rec.get("thread_id") and (
+    use_native_resume = bool(res_rec and res_rec.get("thread_id") and _SAFE_TID_RE.match(res_rec["thread_id"]) and (
         blocked_at is None or (time.time() - blocked_at) < _ops.SAFE_CACHE_CEILING_MIN * 60.0))
     for turn in range(MAX_REPAIR_TURNS + 1):
         prompt = _build_prompt(pkt, brief_txt, repair_tail)
         rtid = res_rec["thread_id"] if (turn == 0 and use_native_resume and res_rec) else None
         cmd, _ = build_agent_cmd(args.agent, agent_bin, wt, help_txt, model=args.model, resume_tid=rtid)
         for attempt in range(MAX_RETRIES_429 + 1):
-            rc_a, st_a, aborted = _run_agent_once(
-                cmd, env, prompt, git_dir, claim, mid, args, tel, start_m, start_ep,
-                floor_pct, burned_pct, budget_pct, hb_seq, seen_other)
+            rc_a, st_a, abort_why = _run_agent_once(
+                cmd, env, prompt, wt, git_dir, claim, mid, args, tel, start_m, start_ep,
+                floor_pct, burned_pct, budget_pct, hb_seq, seen_other, init_tel_ts=tel_ts_init)
             last_tid, swarm_st = st_a.get("thread_id") or last_tid, st_a.get("swarm_status") or swarm_st
-            if aborted or not st_a.get("rate_limited") or attempt == MAX_RETRIES_429:
+            if abort_why or not st_a.get("rate_limited") or attempt == MAX_RETRIES_429:
                 break
             win.record_throttle(force=True)
             wait_s = float(st_a.get("retry_after") or 60.0)
@@ -614,23 +654,32 @@ def _run_one(
             _check_git_untampered(wt, git_bytes)
         except _ts.TeamError:
             _finalize_telemetry(tel, seen_other, start_m)
-            _call_json_cli(TEAM_SCRIPT, ["complete", *team_common, "--task-id", tid, "--claim-id", claim["claim_id"],
-                                         "--epoch", str(claim["epoch"]), "--commit", start_oid, "--status", "failed",
-                                         "--telemetry-json", json.dumps(tel),
-                                         *(["--now", args.now] if args.now else [])])
+            _fail_and_cleanup(git_dir, repo_p, wt, team_common, claim, start_oid, tel,
+                              args.now, hb_seq[0], mid, "worktree tampered")
             raise
-        if aborted or rc_a != 0 or (isinstance(swarm_st, dict) and swarm_st.get("swarm_status") == "blocked"):
+        if abort_why or rc_a != 0 or (isinstance(swarm_st, dict) and swarm_st.get("swarm_status") == "blocked"):
             break
-        leak = _scan_added_leaks(admin_dir, wt, start_oid)
+        leak = _scan_added_leaks(admin_dir, wt, check_base_oid)
         if leak:
-            aborted, repair_tail = True, f"LEAK_SUSPECT:{leak}"
+            abort_why, repair_tail = "LEAK_SUSPECT", f"LEAK_SUSPECT:{leak}"
             break
-        vs = _ts.run_verify_scope_scrubbed(str(wt), _ts._strip_repo_scopes(target_task), base_ref=start_oid,
+        vs = _ts.run_verify_scope_scrubbed(str(wt), _ts._strip_repo_scopes(target_task), base_ref=check_base_oid,
                                            max_diff_lines=target_task.get("max_diff_lines"))
         if vs.get("verdict") != "PASS":
             repair_tail = f"SCOPE_CHECK:{vs.get('verdict')}:{vs.get('out_of_scope') or vs.get('forbidden_hits')}"
             continue
         if prof_name:
+            gp = tuple(profiles[prof_name].get("gate_paths") or ())
+            raw_p = [p for p in _ts._git(None, [f"--git-dir={admin_dir}", f"--work-tree={wt}", "diff", "--raw",
+                                                "-z", "--no-renames", check_base_oid, "--"],
+                                         check=False).stdout.split(b"\x00") if p]
+            risks = _ts.diff_risk_reasons(repo_p, check_base_oid, start_oid, gp, raw_p)
+            gate_hit = any(r.startswith(("gate_path:", "new_exec:")) for r in risks) or any(
+                f.lower().startswith(g.lower()) for f in (vs.get("changed_files") or ())
+                for g in (*_ts._CORE_GATE_PREFIXES, *gp) if g)
+            if gate_hit and prof_name not in args.allow_profile:
+                abort_why, repair_tail = "DIFF_ACK_REQUIRED", f"DIFF_ACK_REQUIRED:{','.join(risks) or 'gate_path'}"
+                break
             pr = _ts.run_verify_profile(profiles[prof_name], str(target_task["repo"]), wt)
             if pr["status"] != "pass":
                 repair_tail = pr["tail"]
@@ -641,7 +690,13 @@ def _run_one(
     used_est = budget_pct if tel["quota_delta_confounded"] else max(
         float(tel["quota_delta_pct"] or 0.0), min(1.0, budget_pct))
     git_wt = [f"--git-dir={admin_dir}", f"--work-tree={wt}"]
-    if isinstance(swarm_st, dict) and swarm_st.get("swarm_status") == "blocked" and not aborted:
+    if isinstance(swarm_st, dict) and swarm_st.get("swarm_status") == "blocked" and not abort_why:
+        leak = _scan_added_leaks(admin_dir, wt, check_base_oid)
+        if leak:
+            print(json.dumps({"ok": False, "error": "LEAK_SUSPECT", "location": leak}), file=sys.stderr)
+            _fail_and_cleanup(git_dir, repo_p, wt, team_common, claim, start_oid, tel,
+                              args.now, hb_seq[0], mid, "leak blocked wip")
+            return ("failed", 3, used_est)
         _ts._git(None, [*git_wt, "add", "-A"], check=False)
         _ts._git(None, [*git_wt, "-c", "commit.gpgSign=false", "commit", "--allow-empty", "--no-verify",
                         "-m", f"wip: {tid}"], check=False)
@@ -661,25 +716,24 @@ def _run_one(
             "admin_dir": str(admin_dir), "wip_oid": wip_oid, "thread_id": last_tid,
             "blocked_at": _ts._fmt_iso(time.time()), "qa_seq_consumed": int(bd.get("qa_seq", 0)) - 1,
         })
+        _send_hb(git_dir, claim, mid, "blocked", hb_seq[0] + 1, tel["wall_sec"], tel, "awaiting answer")
         return ("blocked", 0, used_est)
-    if aborted or rc_a != 0 or repair_tail:
-        if repair_tail.startswith("LEAK_SUSPECT:"):
-            print(json.dumps({"ok": False, "error": "LEAK_SUSPECT", "location": repair_tail.split(":", 1)[1]}),
-                  file=sys.stderr)
-        c_args = ["complete", *team_common, "--task-id", tid, "--claim-id", claim["claim_id"],
-                  "--epoch", str(claim["epoch"]), "--commit", start_oid, "--status", "failed",
-                  "--telemetry-json", json.dumps(tel), *(["--now", args.now] if args.now else [])]
-        _call_json_cli(TEAM_SCRIPT, c_args)
+    if abort_why or rc_a != 0 or repair_tail:
+        if repair_tail.startswith(("LEAK_SUSPECT:", "DIFF_ACK_REQUIRED:")):
+            err_k, err_v = repair_tail.split(":", 1)
+            print(json.dumps({"ok": False, "error": err_k, "location": err_v}), file=sys.stderr)
+        _fail_and_cleanup(git_dir, repo_p, wt, team_common, claim, start_oid, tel,
+                          args.now, hb_seq[0], mid, abort_why or "local check failed")
         return ("failed", 3, used_est)
     _ts._git(None, [*git_wt, "add", "-A"], check=True)
     cp = _ts._git(None, [*git_wt, "-c", "commit.gpgSign=false", "commit", "--no-verify",
                          "-m", f"swarm-it: {tid}"], check=False)
-    if cp.returncode != 0:
-        _call_json_cli(TEAM_SCRIPT, ["complete", *team_common, "--task-id", tid, "--claim-id", claim["claim_id"],
-                                     "--epoch", str(claim["epoch"]), "--commit", start_oid, "--status", "failed",
-                                     "--telemetry-json", json.dumps(tel), *(["--now", args.now] if args.now else [])])
+    head_oid = _ts._git(None, [f"--git-dir={admin_dir}", "rev-parse", "HEAD"], check=True).stdout.decode().strip()
+    if cp.returncode != 0 and head_oid == check_base_oid:
+        _fail_and_cleanup(git_dir, repo_p, wt, team_common, claim, start_oid, tel,
+                          args.now, hb_seq[0], mid, "empty diff")
         return ("failed", 3, used_est)
-    c_oid = _ts._git(None, [f"--git-dir={admin_dir}", "rev-parse", "HEAD"], check=True).stdout.decode().strip()
+    c_oid = head_oid
     prof_sha = profiles[prof_name]["profile_sha256"] if prof_name else None
     _save_run_receipt(git_dir, tid, {
         "claim_id": claim["claim_id"], "epoch": claim["epoch"], "phase": "pushing", "worktree": str(wt),

@@ -95,7 +95,8 @@ _TELEMETRY_KEYS = frozenset(
 )
 _ALIGN_FIELDS = ("base_oid", "goal", "acceptance", "non_goals", "brief_ref", "brief_sha256",
                  "verify_profile", "reviewers")
-_V2_OPT_TASK_FIELDS = ("goal", "acceptance", "non_goals", "brief_ref", "brief_sha256", "verify_profile", "reviewers")
+_V2_OPT_TASK_FIELDS = ("base_oid", "goal", "acceptance", "non_goals", "brief_ref", "brief_sha256",
+                        "verify_profile", "reviewers")
 _STR_LIMITS = {
     "tasks.goal": 600, "tasks.acceptance.text": 400, "verdicts.reason": 1000,
     "qa.items.question": 500, "qa.items.reply": 1000,
@@ -872,6 +873,8 @@ def _validate_loaded_record(bucket: str, name: str, obj: Dict[str, Any]) -> bool
         return bool(
             _is_match(obj.get("repo"), _ID_RE) and _is_match(obj.get("submitter"), _ID_RE)
             and isinstance(obj.get("base_ref"), str) and isinstance(obj.get("branch_prefix"), str)
+            and (_is_match(obj["base_ref"], _HEX_RE) or _is_valid_branch_name(obj["base_ref"]))
+            and obj["branch_prefix"].endswith("/") and _is_valid_branch_name(obj["branch_prefix"] + "p")
             and _is_str_list(obj.get("write_scope")) and _is_str_list(obj.get("depends_on"))
             and obj.get("tier") in _TIERS and _is_int(obj.get("priority")) and _is_num(obj.get("budget_pct"))
             and _opt_ok(obj.get("base_oid"), lambda v: _is_match(v, _HEX_RE))
@@ -890,6 +893,7 @@ def _validate_loaded_record(bucket: str, name: str, obj: Dict[str, Any]) -> bool
             obj.get("state") in _CLAIM_STATES and _is_int(obj.get("epoch")) and obj["epoch"] >= 1
             and _is_int(rb) and 0 <= rb <= 10000 and _is_match(obj.get("claim_id"), _TOKEN_RE)
             and _is_match(obj.get("member_id"), _ID_RE) and isinstance(obj.get("branch"), str)
+            and _is_valid_branch_name(obj["branch"])
             and _parse_ts(obj.get("expires_at")) is not None
             and _opt_ok(w, lambda v: isinstance(v, dict) and not (set(v.keys()) - _WAIT_KEYS)
                         and _is_int(v.get("qa_seq")) and _parse_ts(v.get("blocked_at")) is not None)
@@ -1106,7 +1110,8 @@ def read_brief_object(
     digest = hashlib.sha256(raw).hexdigest()
     _require(not expected_sha256 or digest == expected_sha256,
              "BRIEF_HASH_MISMATCH", f"brief SHA-256 mismatch for {brief_path}", 3)
-    return (digest, _io.cjk_boundary_redact(raw.decode("utf-8", errors="replace"))[:4096])
+    txt = _io.cjk_boundary_redact(raw.decode("utf-8", errors="replace"))
+    return (digest, txt if len(txt) <= 4096 else txt[:4096] + "\n[TRUNCATED]")
 
 
 def resolve_base_oid_for_submit(repo_dir: pathlib.Path, base_ref: str) -> str:

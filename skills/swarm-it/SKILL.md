@@ -8,8 +8,9 @@ description: >-
 
 # Swarm-It (v3.0.1)
 
-Run `skills/swarm-it/scripts/swarm_it.py` via
-`PYTHONDONTWRITEBYTECODE=1 python3 -B` (Python 3.9+ stdlib; `--help`: 12 cmds).
+Run [scripts/swarm_it.py](./scripts/swarm_it.py) from this skill dir
+(`S="<skill_dir>/scripts/swarm_it.py"`, e.g. `~/.claude/skills/swarm-it/...`)
+via `PYTHONDONTWRITEBYTECODE=1 python3 -B` (Python 3.9+ stdlib; `--help`: 12).
 
 ## Modes & Profiles
 

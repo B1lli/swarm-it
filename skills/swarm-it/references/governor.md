@@ -5,7 +5,8 @@ work. Mirror the user's language naturally (no meta-commentary): **Swarm
 Governor** in English, **Swarm 总管** in Chinese, or a local term for a
 supervising regulator. Keep JSON keys, enums, IDs, and CLI flags ASCII English.
 
-`G` = `PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py governor`.
+`G` = `PYTHONDONTWRITEBYTECODE=1 python3 -B <skill_dir>/scripts/swarm_it.py governor`
+(`<skill_dir>` = folder holding `SKILL.md`, e.g. `~/.claude/skills/swarm-it`).
 Pass `--run-dir` to every verb except `decide`. Keep `fence` from `init` or
 `--accept` private; never write it into `HANDOFF.md` or logs.
 

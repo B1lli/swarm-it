@@ -258,6 +258,9 @@ mkdir -p ~/.openclaw/skills && cp -R /tmp/swarm-it/skills/swarm-it ~/.openclaw/s
 rm -rf /tmp/swarm-it
 ```
 
+After removing the clone, run from any project via your installed skill dir, e.g.
+`PYTHONDONTWRITEBYTECODE=1 python3 -B ~/.claude/skills/swarm-it/scripts/swarm_it.py doctor`.
+
 ---
 
 ## Safety & Privacy Guarantees

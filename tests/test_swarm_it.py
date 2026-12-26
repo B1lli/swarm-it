@@ -514,6 +514,24 @@ class TestCLISmoke(unittest.TestCase):
         for cmd in ("capacity", "quickstart", "census", "profile", "plan", "suggest-fillers", "pace", "report"):
             self.assertIn(cmd, r.stdout)
 
+    def test_skill_docs_use_portable_script_paths_and_safe_mkdir(self) -> None:
+        import re
+
+        skill_dir = SCRIPT_DIR.parent
+        repo_root = skill_dir.parents[1]
+        doc_paths = [skill_dir / "SKILL.md", *sorted((skill_dir / "references").glob("*.md"))]
+        link_rx = re.compile(r"\]\((\.\.?/(?:scripts|references)/[^)#]+)\)")
+        for doc in doc_paths:
+            text = doc.read_text(encoding="utf-8")
+            self.assertNotIn("skills/swarm-it/scripts/swarm_it.py", text, f"Clone-relative path in {doc}")
+            for rel in link_rx.findall(text):
+                self.assertTrue((doc.parent / rel).resolve().is_file(), f"Broken link {rel} in {doc}")
+        for readme_name in ("README.md", "README.zh-CN.md"):
+            for idx, line in enumerate((repo_root / readme_name).read_text(encoding="utf-8").splitlines(), 1):
+                if "cp -R" in line and "skills/" in line:
+                    self.assertIn("mkdir -p", line, f"{readme_name}:{idx} missing mkdir -p before cp -R")
+                    self.assertLess(line.index("mkdir -p"), line.index("cp -R"), f"{readme_name}:{idx} bad order")
+
 
 if __name__ == "__main__":
     unittest.main()

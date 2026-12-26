@@ -213,6 +213,9 @@ mkdir -p ~/.openclaw/skills && cp -R /tmp/swarm-it/skills/swarm-it ~/.openclaw/s
 rm -rf /tmp/swarm-it
 ```
 
+删除临时克隆后，可在任意项目目录通过已安装路径运行，例如：
+`PYTHONDONTWRITEBYTECODE=1 python3 -B ~/.claude/skills/swarm-it/scripts/swarm_it.py doctor`。
+
 ---
 
 ## 隐私与边界

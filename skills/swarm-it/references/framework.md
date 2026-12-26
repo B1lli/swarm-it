@@ -36,7 +36,8 @@ a new host to check CLIs, sleep inhibitor, XDG dirs (`~/.cache/swarm-it/runs/`,
    optional `census`, and `plan --auto-capacity --running-tasks <wave0_ids>`.
 
 ```bash
-S="skills/swarm-it/scripts/swarm_it.py"
+# <skill_dir> = folder holding SKILL.md (e.g. ~/.claude/skills/swarm-it or skills/swarm-it)
+S="<skill_dir>/scripts/swarm_it.py"
 # Mode A (no census needed) + blast-radius preview
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" plan --tasks tasks.json --mode speed --endless-quota --auto-capacity --dry-run
 # Mode B + post-run scope audit & shareable card

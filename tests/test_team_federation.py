@@ -229,8 +229,13 @@ class TestTeamFederationGitE2E(unittest.TestCase):
 
         rcs = sorted([results["dev-b"][0], results["dev-c"][0]])
         self.assertEqual(rcs, [0, 3], f"expected exactly 1 winner, got {results}")
+        loser_clone = self.clone_b if results["dev-b"][0] != 0 else self.clone_c
         loser_err = results["dev-b"][2] if results["dev-b"][0] != 0 else results["dev-c"][2]
         self.assertIn("ALREADY_CLAIMED", loser_err)
+        # Losing clone must not leave orphan *.pending.json files behind
+        pend_dir = sit._local_dir(sit._resolve_git_dir(loser_clone)) / "receipts"
+        leftover = list(pend_dir.glob("*.pending.json")) if pend_dir.is_dir() else []
+        self.assertEqual(leftover, [], f"orphan pending receipts left: {leftover}")
 
     def test_withdraw_immediate_keep_and_release(self) -> None:
         self.assertEqual(self._adv(self.clone_b, "dev-b", 90, 10, 50)[0], 0)
@@ -788,6 +793,70 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         rc_ni, _, err_ni = _team_cli("init", "--team-repo", str(proj), "--member", "dev-z")
         self.assertEqual(rc_ni, 3)
         self.assertIn("NOT_A_TEAM_REPO", err_ni)
+
+    def test_lan_dogfood_four_regressions(self) -> None:
+        # 1. Bundled sample_team_tasks.json works directly in swarm_it.py plan (zero missing_upstream)
+        sample_tasks = si.load_tasks_json(str(EXAMPLES_DIR / "sample_team_tasks.json"))
+        plan = si.run_plan(sample_tasks, mode="speed", endless_quota=True)
+        planned_ids = {x["id"] for x in plan["execution_plan"]}
+        self.assertEqual(planned_ids, {"core-auth-impl", "core-auth-tests", "docs-auth-review"})
+        self.assertEqual(plan["hold_list"], [])
+        # Conflicting 'id' and 'task_id' rejected by submit
+        bad_id_f = self.root / "bad_id.json"
+        bad_id_f.write_text(
+            json.dumps({"tasks": [{"id": "a", "task_id": "b", "repo": "app-core"}]}),
+            encoding="utf-8",
+        )
+        rc_cid, _, err_cid = _team_cli("submit", "--team-repo", str(self.clone_a), "--tasks", str(bad_id_f))
+        self.assertEqual(rc_cid, 2)
+        self.assertIn("conflicting", err_cid)
+
+        # 2. init joining existing remote syncs team_id when omitted and rejects mismatched --team-id
+        join_ok = self.root / "join-ok.git"
+        rc_j1, out_j1, err_j1 = _team_cli(
+            "init", "--team-repo", str(join_ok), "--member", "dev-d", "--remote", str(self.remote)
+        )
+        self.assertEqual(rc_j1, 0, err_j1)
+        self.assertEqual(json.loads(out_j1)["team_id"], "alpha")
+        self.assertEqual(sit._load_policy(sit._resolve_git_dir(join_ok))["team_id"], "alpha")
+
+        join_bad = self.root / "join-bad.git"
+        rc_j2, _, err_j2 = _team_cli(
+            "init", "--team-repo", str(join_bad), "--member", "dev-e",
+            "--team-id", "wrong-team", "--remote", str(self.remote),
+        )
+        self.assertEqual(rc_j2, 3)
+        self.assertIn("TEAM_ID_MISMATCH", err_j2)
+        self.assertFalse(sit._policy_path(sit._resolve_git_dir(join_bad)).exists())
+
+        # 3. Missing commit in verifier repo prints actionable git fetch origin hint
+        self.assertEqual(self._adv(self.clone_b, "dev-b", 90, 10, 40)[0], 0)
+        work = self.root / "fetch-hint-repo"
+        base_sha = _init_work_repo(work, {"README.md": "hi\n"})
+        self.assertEqual(
+            _team_cli(
+                "submit", "--team-repo", str(self.clone_a), "--task-id", "hint-task",
+                "--repo", "app-core", "--base-ref", base_sha, "--write-scope", "app-core:src/",
+                "--now", self.now,
+            )[0],
+            0,
+        )
+        self.assertEqual(
+            _team_cli("claim", "--team-repo", str(self.clone_b), "--task-id", "hint-task", "--now", self.now)[0], 0
+        )
+        self.assertEqual(
+            _team_cli(
+                "complete", "--team-repo", str(self.clone_b), "--task-id", "hint-task",
+                "--commit", "d" * 40, "--now", self.now,
+            )[0],
+            0,
+        )
+        rc_vh, _, err_vh = _team_cli(
+            "verify", "--team-repo", str(self.clone_a), "--task-id", "hint-task",
+            "--repo-dir", str(work), "--now", self.now,
+        )
+        self.assertEqual(rc_vh, 4)
+        self.assertIn("git fetch origin", err_vh)
 
 
 if __name__ == "__main__":

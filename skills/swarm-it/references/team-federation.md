@@ -1,8 +1,8 @@
 # Team Federation Reference (Optional Git-Based Companion)
 
-`swarm_it_team.py` lets small teams share idle AI capacity across machines via
-a plain shared Git repo of structured JSON files. Single-user `swarm_it.py`
-stays 100% unchanged and within its 12-subcommand budget.
+`swarm_it_team.py` lets small teams share idle AI capacity via a plain shared
+Git repo of JSON files. Single-user `swarm_it.py` stays 100% unchanged and
+within its 12-subcommand budget.
 
 ## Security and Ownership Rules
 
@@ -29,8 +29,8 @@ results/<task_id>.json    # fenced commit_oid, used_pct, scope_verdict
 verdicts/<task_id>.json   # independent PASS/DRIFT/BLOCK verdict
 ```
 
-Local state lives under `<gitdir>/swarm-team/`: `policy.json`, `WITHDRAWN`,
-`last_sync.json`, `receipts/<task_id>.json`, and `team.lock`.
+Local state: `<gitdir>/swarm-team/` (`policy.json`, `WITHDRAWN`,
+`last_sync.json`, `receipts/<task_id>.json`, `team.lock`).
 
 ## Quota Math & `SWARM_IT_REMOTE_CLI` Bridge
 
@@ -39,34 +39,32 @@ reserve = max(10.0%, team.reserve_floor_pct, member.reserve_pct)
 usable  = max(0, min(remaining - reserve, max_contribution - contributed) - inflight)
 ```
 
-`swarm_it_team.py quota status` emits `{"global_policy": ..., "machines": [...]}`
-for `swarm_it.py census` via `SWARM_IT_REMOTE_CLI` (run `status --sync` before
-`census` to refresh cache freshness):
+Run `status --sync` before `census` to refresh cache freshness, and pass
+`--skip-local` when querying only team pools to avoid double-counting local quota:
 
 ```bash
 export SWARM_IT_TEAM_REPO="/path/to/local/team-coord.git"
 export SWARM_IT_REMOTE_CLI="<skill_dir>/scripts/swarm_it_team.py"
-PYTHONDONTWRITEBYTECODE=1 python3 -B "<skill_dir>/scripts/swarm_it.py" census
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$SWARM_IT_REMOTE_CLI" status --sync
+PYTHONDONTWRITEBYTECODE=1 python3 -B "<skill_dir>/scripts/swarm_it.py" census --skip-local
 ```
 
-In `quota status`, eligible peers emit `remaining_pct = 10 + usable` with
-`effective_stop_below_pct = 10.0`, so `census` derives `usable_pct == usable`
-(raw offers remain visible to teammates in `members/<id>.json`; `census --reserve-pct`
-above 10% adds an extra margin).
+Eligible peers emit `remaining_pct = 10 + usable` with `effective_stop_below_pct = 10.0`
+(`usable_pct == usable`; raw offers stay readable to teammates in `members/<id>.json`).
 
 ## Workflow & CAS Semantics
 
-1. `init --team-repo <dir> --member <id> [--remote <url>]`
-2. `advertise --opt-in --remaining-pct 90 --reserve-pct 20 --max-contribution-pct 40 --allowed-repo app-core --allowed-repo app-docs --allowed-branch-prefix team/`
-3. `submit --tasks examples/sample_team_tasks.json` (checks DAG cycles, `repo:path` scopes; rejects `HEAD` base)
-4. `claim --task-id <id>` (or `--next`, opt. `--base-oid <sha>`): non-rewind fetch, pending receipt, non-force CAS push with jittered retries and lost-ack / timeout ancestry recovery (never `pull --rebase`).
-5. `complete --task-id <id> --commit <sha> [--used-pct 4] [--repo-dir <wt>]` (fenced by `claim_id`, `epoch`, active lease; omitted `--used-pct` settles full reservation).
-6. `verify --task-id <id> --repo-dir <wt>` (independent reviewer only; checks ancestry, non-empty diff, `--ignore-submodules=none`, blocks symlinks/gitlinks, runs `run_verify_scope` + `verify_output_contract` in detached worktree; preserves `PASS`).
-7. `withdraw [--in-flight keep|release]`: writes local `WITHDRAWN` kill switch before networking and publishes `opt_in: false`.
-8. `status [--sync] [--format md|json]`
+1. `init --team-repo <dir> --member <id> [--remote <url>]` (omitting `--team-id` adopts the remote ID; mismatch fails closed).
+2. `export SWARM_IT_TEAM_REPO="<dir>"` (avoids repeating `--team-repo`).
+3. `advertise --opt-in --remaining-pct 90 --reserve-pct 20 --max-contribution-pct 40 --allowed-repo app-core --allowed-repo app-docs --allowed-branch-prefix team/`
+4. `submit --tasks examples/sample_team_tasks.json` (accepts `id` or `task_id`; rejects `HEAD` base and DAG cycles).
+5. `claim --task-id <id>` (or `--next`, opt. `--base-oid <sha>`): non-rewind CAS push with pending receipt and lost-ack/timeout recovery (never `pull --rebase`). In your work repo, run `git checkout -b <claim.branch>` (e.g. `team/<id>-e<epoch>`), commit, and push.
+6. `complete --task-id <id> --commit <sha> [--used-pct 4] [--repo-dir <wt>]` (fenced by `claim_id`, `epoch`, active lease; omitted `--used-pct` settles full reservation).
+7. In the verifier repo, run `git fetch origin`, then `verify --task-id <id> --repo-dir <wt>` (independent reviewer only; audits ancestry, write scope, symlinks/gitlinks, `output_contract`; does not auto-run repo tests; preserves `PASS`).
+8. `withdraw [--in-flight keep|release]` (writes local `WITHDRAWN` first) and `status [--sync] [--format md|json]`.
 
 ## Trust Boundary
 
 Plain Git blocks accidental overwrites, duplicate claims, and stale leases, not
-a malicious remote serving split histories or a teammate forging JSON directly.
-Disable force pushes and restrict push access to trusted teammates.
+a malicious remote or a teammate forging JSON directly. Disable force pushes
+and restrict push access to trusted teammates.

@@ -1,7 +1,7 @@
 {
   "tasks": [
     {
-      "task_id": "core-auth-impl",
+      "id": "core-auth-impl",
       "repo": "app-core",
       "base_ref": "main",
       "branch_prefix": "team/",
@@ -20,7 +20,7 @@
       }
     },
     {
-      "task_id": "core-auth-tests",
+      "id": "core-auth-tests",
       "repo": "app-core",
       "base_ref": "main",
       "branch_prefix": "team/",
@@ -39,7 +39,7 @@
       }
     },
     {
-      "task_id": "docs-auth-review",
+      "id": "docs-auth-review",
       "repo": "app-docs",
       "base_ref": "main",
       "branch_prefix": "team/",

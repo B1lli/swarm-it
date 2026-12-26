@@ -1152,7 +1152,7 @@ def _build_quota_status(
 def cmd_init(args: argparse.Namespace) -> Dict[str, Any]:
     rp = pathlib.Path(args.team_repo).expanduser().resolve()
     member_id = _check_id(args.member, "member_id")
-    team_id = _check_id(args.team_id or "default-team", "team_id")
+    explicit_tid = _check_id(args.team_id, "team_id") if args.team_id is not None else None
     raw_ref = args.ref[len("refs/heads/"):] if args.ref.startswith("refs/heads/") else args.ref
     full_ref = f"refs/heads/{_check_branch_name(raw_ref)}"
     if not rp.exists():
@@ -1184,27 +1184,32 @@ def cmd_init(args: argparse.Namespace) -> Dict[str, Any]:
         if args.trusted_submitter
         else list(prev_pol.get("trusted_submitters") or [])
     )
-    policy = {
-        "schema": TEAM_SCHEMA, "team_id": team_id, "member_id": member_id,
-        "ref": full_ref, "repo_map": repo_map, "trusted_submitters": trusted,
-    }
-    _save_policy(git_dir, policy)
 
     def _mutate(state: Dict[str, Any]) -> Tuple[Dict[str, Optional[bytes]], Dict[str, Any]]:
         if state["team"] is not None:
-            return ({}, {"team_created": False, "team_id": state["team"].get("team_id")})
+            remote_tid = str(state["team"]["team_id"])
+            if explicit_tid is not None and explicit_tid != remote_tid:
+                raise TeamError("TEAM_ID_MISMATCH", f"remote team_id is {remote_tid}, not {explicit_tid}", 3)
+            return ({}, {"team_created": False, "team_id": remote_tid})
         if state["unknown_files"]:
             raise TeamError("NOT_A_TEAM_REPO", "refusing to init over non-empty project branch", 3)
+        eff_tid = explicit_tid or "default-team"
         team_obj = {
-            "schema": TEAM_SCHEMA, "team_id": team_id, "ref": full_ref,
+            "schema": TEAM_SCHEMA, "team_id": eff_tid, "ref": full_ref,
             "reserve_floor_pct": RESERVE_FLOOR_PCT, "authorized_paid": False,
             "reset_policy": "NO_RESET_FOREVER", "default_lease_sec": DEFAULT_LEASE_SEC,
             "clock_skew_sec": DEFAULT_CLOCK_SKEW_SEC, "heartbeat_ttl_sec": DEFAULT_HEARTBEAT_TTL_SEC,
         }
         return ({"team.json": _encode_json(team_obj, bucket="team", name="team")},
-                {"team_created": True, "team_id": team_id})
+                {"team_created": True, "team_id": eff_tid})
 
-    tip, meta = _transact(git_dir, full_ref, _mutate, "swarm-team: init")
+    def _save_synced_policy(meta: Dict[str, Any]) -> None:
+        _save_policy(git_dir, {
+            "schema": TEAM_SCHEMA, "team_id": meta["team_id"], "member_id": member_id,
+            "ref": full_ref, "repo_map": repo_map, "trusted_submitters": trusted,
+        })
+
+    tip, meta = _transact(git_dir, full_ref, _mutate, "swarm-team: init", on_commit=_save_synced_policy)
     return {"ok": True, "team_repo": str(rp), "member_id": member_id, "tip": tip, **meta}
 
 
@@ -1441,7 +1446,9 @@ def cmd_submit(args: argparse.Namespace) -> Dict[str, Any]:
             if not isinstance(item, dict):
                 raise TeamError("BAD_SCHEMA", "each task must be an object")
             norm_item = dict(item)
-            if "id" in norm_item and "task_id" not in norm_item:
+            if "id" in norm_item:
+                if "task_id" in norm_item and norm_item["id"] != norm_item["task_id"]:
+                    raise TeamError("BAD_SCHEMA", "conflicting 'id' and 'task_id' fields")
                 norm_item["task_id"] = norm_item.pop("id")
             batch.append(_validate_task_dict(norm_item, submitter, now_iso))
     else:
@@ -1694,19 +1701,39 @@ def cmd_claim(args: argparse.Namespace) -> Dict[str, Any]:
             return (updates, {"status": status, "claim": claim_obj})
         raise TeamError("NO_ELIGIBLE_TASK", f"no claimable task ({last_reason})", 3)
 
+    written_pending: Set[str] = set()
+
+    def _unlink_pending(tids: Sequence[str]) -> None:
+        for ptid in tids:
+            pp = _receipt_path(git_dir, ptid, pending=True)
+            try:
+                if pp.exists():
+                    pp.unlink()
+            except OSError:
+                pass
+
     def _pre_push(meta: Dict[str, Any]) -> None:
         _check_not_withdrawn()
         c = meta["claim"]
-        _write_receipt(git_dir, str(c["task_id"]), c, pending=True)
+        ptid = str(c["task_id"])
+        _write_receipt(git_dir, ptid, c, pending=True)
+        written_pending.add(ptid)
 
     def _on_commit(meta: Dict[str, Any]) -> None:
         c = meta["claim"]
-        _promote_pending_receipt(git_dir, str(c["task_id"]), c)
+        win_tid = str(c["task_id"])
+        _promote_pending_receipt(git_dir, win_tid, c)
+        _unlink_pending([t for t in written_pending if t != win_tid])
 
-    tip, meta = _transact(
-        git_dir, ref, _mutate, f"swarm-team: claim {target_tid or 'next'}",
-        pre_push=_pre_push, on_commit=_on_commit,
-    )
+    try:
+        tip, meta = _transact(
+            git_dir, ref, _mutate, f"swarm-team: claim {target_tid or 'next'}",
+            pre_push=_pre_push, on_commit=_on_commit,
+        )
+    except TeamError as exc:
+        if exc.code not in ("GIT_TIMEOUT", "GIT_ERROR", "CAS_CONTENTION"):
+            _unlink_pending(list(written_pending))
+        raise
     return {"ok": True, "tip": tip, **meta}
 
 
@@ -1782,7 +1809,11 @@ def _verify_commit_in_repo(
     base_oid = base_proc.stdout.decode("ascii").strip()
     c_proc = _git(None, ["rev-parse", "--verify", f"{commit_oid}^{{commit}}"], work_tree=repo_dir, check=False)
     if c_proc.returncode != 0:
-        raise TeamError("VERIFY_ENV_ERROR", "commit_oid not found in verifier repo", 4)
+        raise TeamError(
+            "VERIFY_ENV_ERROR",
+            "commit_oid not found in verifier repo; run 'git fetch origin' in the verifier repo first",
+            4,
+        )
     anc_proc = _git(None, ["merge-base", "--is-ancestor", base_oid, commit_oid], work_tree=repo_dir, check=False)
     if anc_proc.returncode > 1:
         raise TeamError("VERIFY_ENV_ERROR", "git merge-base error", 4)
@@ -2098,7 +2129,7 @@ def build_parser() -> argparse.ArgumentParser:
     req, flg, app = {"required": True}, {"action": "store_true"}, {"action": "append"}
     specs: Tuple[Tuple[str, str, Tuple[Tuple[str, Dict[str, Any]], ...]], ...] = (
         ("init", "Initialize or join a Git team coordination repo.", (
-            ("--team-repo", req), ("--member", req), ("--team-id", {"default": "default-team"}),
+            ("--team-repo", req), ("--member", req), ("--team-id", {"default": None}),
             ("--ref", {"default": "main"}), ("--remote", {"default": None}),
             ("--repo-map", app), ("--trusted-submitter", app),
         )),

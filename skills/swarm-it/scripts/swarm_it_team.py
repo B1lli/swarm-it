@@ -9,6 +9,7 @@ credential sharing. Integrates with `swarm_it.py census` via SWARM_IT_REMOTE_CLI
 from __future__ import annotations
 
 import argparse
+import collections
 import datetime as dt
 import json
 import math
@@ -21,6 +22,9 @@ import sys
 import tempfile
 import time
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, Union
+
+# Prevent direct shebang execution (e.g. SWARM_IT_REMOTE_CLI) from writing __pycache__.
+sys.dont_write_bytecode = True
 
 _SCRIPT_DIR = str(pathlib.Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
@@ -40,7 +44,9 @@ DEFAULT_CLOCK_SKEW_SEC = 300
 DEFAULT_HEARTBEAT_TTL_SEC = 21600
 DEFAULT_CACHE_STALE_SEC = 900
 DEFAULT_FETCH_TIMEOUT_SEC = 5.0
+DEFAULT_VERIFY_TIMEOUT_SEC = 60.0
 MAX_JSON_BYTES = 65536
+MAX_CHANGED_FILES = 200
 MAX_CAS_TRIES = 8
 MAX_BACKOFF_SEC = 4.0
 DEFAULT_TASK_BUDGET_PCT = 5.0
@@ -53,9 +59,15 @@ _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _HEX_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 _TOKEN_RE = re.compile(r"^[0-9a-f]{16,64}$")
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_FLAGSHIP_TOK_RE = re.compile(r"(?:opus|o3|o1|gpt-5|gemini-pro|flagship|codex|claude)", re.I)
+_LEAN_TOK_RE = re.compile(r"(?:flash|lite|haiku|lean|mini|nano)", re.I)
 _TIERS = frozenset({"T1", "T2", "T3", "T4"})
 _MODEL_TIERS = frozenset({"flagship", "standard", "lean"})
 _SIZE_BUDGET_PCT = {"S": 2.0, "M": 5.0, "L": 10.0}
+_CLAIM_STATES = frozenset({"active", "released", "done"})
+_RESULT_STATUSES = frozenset({"completed", "failed", "blocked"})
+_VERDICTS = frozenset({"PASS", "DRIFT", "BLOCK"})
+_CONTRACT_KEYS = frozenset({"expected_files", "min_bytes", "json_validate", "summary_field"})
 
 _TEAM_KEYS = frozenset(
     {
@@ -89,35 +101,38 @@ _CLAIM_KEYS = frozenset(
     {
         "schema", "task_id", "claim_id", "epoch", "member_id", "member_epoch",
         "state", "claimed_at", "expires_at", "branch", "reserved_bp",
-        "used_pct", "released_at", "completed_at",
+        "base_oid", "used_pct", "released_at", "completed_at",
     }
 )
 _RESULT_KEYS = frozenset(
     {
         "schema", "task_id", "claim_id", "epoch", "member_id", "branch",
-        "commit_oid", "status", "completed_at", "used_pct", "scope_verdict",
-        "contract_ok", "changed_files", "summary",
+        "commit_oid", "base_oid", "status", "completed_at", "used_pct",
+        "scope_verdict", "contract_ok", "changed_files", "changed_files_total",
+        "summary",
     }
 )
 _VERDICT_KEYS = frozenset(
     {
-        "schema", "task_id", "claim_id", "epoch", "commit_oid", "verifier",
-        "verdict", "contract_ok", "changed_files", "verified_at", "reason",
+        "schema", "task_id", "claim_id", "epoch", "commit_oid", "base_oid",
+        "verifier", "verdict", "contract_ok", "changed_files",
+        "changed_files_total", "verified_at", "reason",
     }
 )
-_CONTRACT_KEYS = frozenset({"expected_files", "min_bytes", "json_validate", "summary_field"})
-_CLAIM_STATES = frozenset({"active", "released", "done"})
-_RESULT_STATUSES = frozenset({"completed", "failed", "blocked"})
-_VERDICTS = frozenset({"PASS", "DRIFT", "BLOCK"})
+_BUCKET_KEYS = {
+    "team": _TEAM_KEYS, "members": _MEMBER_KEYS, "tasks": _TASK_KEYS,
+    "claims": _CLAIM_KEYS, "results": _RESULT_KEYS, "verdicts": _VERDICT_KEYS,
+}
 
 
 class TeamError(RuntimeError):
     """Domain error mapped to a stable non-zero exit code."""
 
     def __init__(self, code: str, message: str, exit_code: int = 2) -> None:
-        super().__init__(message)
+        clean = _io.cjk_boundary_redact(str(message))[:240]
+        super().__init__(clean)
         self.code = code
-        self.message = message
+        self.message = clean
         self.exit_code = exit_code
 
 
@@ -125,11 +140,19 @@ class TeamError(RuntimeError):
 # Time, validation, redaction, and quota math helpers
 # ---------------------------------------------------------------------------
 
+def _is_int(v: Any) -> bool:
+    return type(v) is int
+
+
+def _is_num(v: Any) -> bool:
+    return type(v) in (int, float) and math.isfinite(float(v))
+
+
 def _now_ts(now_override: Optional[str] = None) -> float:
     if now_override:
         ts = _parse_ts(now_override)
         if ts is None:
-            raise TeamError("BAD_TIMESTAMP", f"invalid --now timestamp: {now_override}")
+            raise TeamError("BAD_TIMESTAMP", "invalid --now timestamp")
         return ts
     return dt.datetime.now(dt.timezone.utc).timestamp()
 
@@ -153,13 +176,19 @@ def _fmt_iso(ts: float) -> str:
     return dt.datetime.fromtimestamp(ts, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _to_bp(val: Any, name: str, *, lo: int = 0, hi: int = 10000) -> int:
-    if isinstance(val, bool) or not isinstance(val, (int, float)):
-        raise TeamError("BAD_NUMBER", f"{name} must be numeric")
+def _to_bp(val: Any, name: str, *, lo: int = 0, hi: int = 10000, mode: str = "nearest") -> int:
+    if not _is_num(val):
+        raise TeamError("BAD_NUMBER", f"{name} must be a finite number")
     f = float(val)
-    if not math.isfinite(f):
-        raise TeamError("BAD_NUMBER", f"{name} must be finite")
-    bp = int(round(f * 100.0))
+    if f < (lo / 100.0) or f > (hi / 100.0):
+        raise TeamError("OUT_OF_RANGE", f"{name} must be in [{lo / 100.0}, {hi / 100.0}]")
+    scaled = f * 100.0
+    if mode == "floor":
+        bp = int(math.floor(scaled + 1e-9))
+    elif mode == "ceil":
+        bp = int(math.ceil(scaled - 1e-9))
+    else:
+        bp = int(round(scaled))
     if bp < lo or bp > hi:
         raise TeamError("OUT_OF_RANGE", f"{name} must be in [{lo / 100.0}, {hi / 100.0}]")
     return bp
@@ -167,7 +196,7 @@ def _to_bp(val: Any, name: str, *, lo: int = 0, hi: int = 10000) -> int:
 
 def _check_id(raw: Any, label: str = "id") -> str:
     if not isinstance(raw, str) or not _ID_RE.match(raw) or ".." in raw:
-        raise TeamError("BAD_ID", f"invalid {label}: {raw!r}")
+        raise TeamError("BAD_ID", f"invalid {label}")
     return raw
 
 
@@ -186,6 +215,11 @@ def _check_clean_str(raw: Any, label: str, max_len: int = 240, *, allow_empty: b
     return s
 
 
+def _sanitize_text(raw: str, max_len: int = 200) -> str:
+    no_ctrl = _CTRL_RE.sub(" ", str(raw))
+    return _io.cjk_boundary_redact(no_ctrl).strip()[:max_len]
+
+
 def _check_keys(obj: Any, allowed: Union[Set[str], FrozenSet[str]], label: str) -> Dict[str, Any]:
     if not isinstance(obj, dict):
         raise TeamError("BAD_SCHEMA", f"{label} must be a JSON object")
@@ -195,55 +229,63 @@ def _check_keys(obj: Any, allowed: Union[Set[str], FrozenSet[str]], label: str) 
     return obj
 
 
+def _is_valid_branch_name(branch: str) -> bool:
+    if (
+        not branch
+        or len(branch) > 200
+        or branch.startswith("-")
+        or branch in ("HEAD", "@")
+        or "@{" in branch
+        or _CTRL_RE.search(branch)
+    ):
+        return False
+    try:
+        proc = subprocess.run(
+            ["git", "check-ref-format", f"refs/heads/{branch}"],
+            capture_output=True, text=True, env=_safe_git_env(), timeout=2.0, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0
+
+
 def _check_branch_prefix(prefix: str) -> str:
-    if not isinstance(prefix, str) or _CTRL_RE.search(prefix) or not prefix.endswith("/"):
-        raise TeamError("BAD_PREFIX", f"branch prefix must end with '/': {prefix!r}")
-    if prefix.startswith("-") or prefix.startswith("/") or ".." in prefix or "\\" in prefix or "*" in prefix:
-        raise TeamError("BAD_PREFIX", f"unsafe branch prefix: {prefix!r}")
-    probe = prefix + "probe"
-    if not _is_valid_branch_name(probe):
-        raise TeamError("BAD_PREFIX", f"invalid branch prefix: {prefix!r}")
+    if not isinstance(prefix, str) or len(prefix) > 120 or _CTRL_RE.search(prefix) or not prefix.endswith("/"):
+        raise TeamError("BAD_PREFIX", "branch prefix must be <=120 chars and end with '/'")
+    if prefix.startswith(("-", "/")) or ".." in prefix or "\\" in prefix or "*" in prefix or "@{" in prefix:
+        raise TeamError("BAD_PREFIX", "unsafe branch prefix")
+    if not _is_valid_branch_name(prefix + "probe"):
+        raise TeamError("BAD_PREFIX", "invalid branch prefix")
     return prefix
 
 
 def _check_branch_name(branch: str) -> str:
-    if not isinstance(branch, str) or not branch or branch.startswith("-") or _CTRL_RE.search(branch):
-        raise TeamError("BAD_BRANCH", f"invalid branch name: {branch!r}")
-    if not _is_valid_branch_name(branch):
-        raise TeamError("BAD_BRANCH", f"git rejected branch name: {branch!r}")
+    if not isinstance(branch, str) or not _is_valid_branch_name(branch):
+        raise TeamError("BAD_BRANCH", "invalid branch name")
     return branch
-
-
-def _is_valid_branch_name(branch: str) -> bool:
-    if not branch or branch.startswith("-") or _CTRL_RE.search(branch):
-        return False
-    proc = subprocess.run(
-        ["git", "check-ref-format", "--branch", branch],
-        capture_output=True, text=True, env=_safe_git_env(), timeout=2.0, check=False,
-    )
-    return proc.returncode == 0
 
 
 def _check_oid_or_ref(val: str, label: str = "base_ref") -> str:
     s = _check_clean_str(val, label, 128)
-    if s.startswith("-") or "\\" in s or ".." in s:
-        raise TeamError("BAD_REF", f"unsafe {label}: {s!r}")
+    if s in ("HEAD", "@") or "@{" in s or s.startswith("-") or "\\" in s or ".." in s:
+        raise TeamError("BAD_REF", f"ambiguous or unsafe {label}")
     if _HEX_RE.match(s):
         return s
-    if not _is_valid_branch_name(s) and s != "HEAD":
-        raise TeamError("BAD_REF", f"invalid {label}: {s!r}")
+    if not _is_valid_branch_name(s):
+        raise TeamError("BAD_REF", f"invalid {label}")
     return s
+
+
+def _has_sensitive_segment(path_str: str) -> bool:
+    return any(_io.is_sensitive_filename(seg) for seg in path_str.replace("\\", "/").split("/") if seg)
 
 
 def _parse_scope(raw: str, default_repo: str) -> Tuple[str, str]:
     """Canonicalize 'repo:path' or bare 'path' into (repo_id, norm_rel_path)."""
-    if not isinstance(raw, str) or _CTRL_RE.search(raw) or "\\" in raw:
-        raise TeamError("BAD_SCOPE", f"unsafe write_scope entry: {raw!r}")
+    if not isinstance(raw, str) or len(raw) > 220 or _CTRL_RE.search(raw) or "\\" in raw:
+        raise TeamError("BAD_SCOPE", "unsafe write_scope entry")
     s = raw.strip()
-    if ":" in s:
-        repo_part, path_part = s.split(":", 1)
-    else:
-        repo_part, path_part = default_repo, s
+    repo_part, path_part = s.split(":", 1) if ":" in s else (default_repo, s)
     repo_id = _check_id(repo_part, "scope repo")
     p = path_part.strip()
     if p in ("", "*", "**"):
@@ -257,20 +299,24 @@ def _parse_scope(raw: str, default_repo: str) -> Tuple[str, str]:
     p = p.rstrip("/")
     if not p or p in ("*", "**"):
         return (repo_id, "")
+    if any(ch in p for ch in ("*", "?", "[", "]")):
+        raise TeamError("BAD_SCOPE", "glob wildcards are not allowed inside write_scope paths")
     if not _io.is_safe_rel_path(p):
-        raise TeamError("BAD_SCOPE", f"traversal or unsafe path in write_scope: {raw!r}")
+        raise TeamError("BAD_SCOPE", "traversal or unsafe path in write_scope")
     norm = _io.norm_rel_posix(p).rstrip("/")
     if not norm or norm == ".." or norm.startswith("../") or "/../" in norm:
-        raise TeamError("BAD_SCOPE", f"escaped path in write_scope: {raw!r}")
-    for seg in norm.split("/"):
-        if _io.is_sensitive_filename(seg):
-            raise TeamError("SENSITIVE_SCOPE", f"sensitive path rejected in write_scope: {raw!r}", 3)
+        raise TeamError("BAD_SCOPE", "escaped path in write_scope")
+    if _has_sensitive_segment(norm):
+        raise TeamError("SENSITIVE_SCOPE", "sensitive path rejected in write_scope", 3)
     return (repo_id, norm)
 
 
 def _canonical_scope_str(raw: str, default_repo: str) -> str:
     repo_id, path = _parse_scope(raw, default_repo)
-    return f"{repo_id}:{path}" if path else f"{repo_id}:"
+    out = f"{repo_id}:{path}" if path else f"{repo_id}:"
+    if len(out) > 220:
+        raise TeamError("BAD_SCOPE", "write_scope exceeds 220 chars")
+    return out
 
 
 def _scopes_collide(a: Tuple[str, str], b: Tuple[str, str]) -> bool:
@@ -278,11 +324,7 @@ def _scopes_collide(a: Tuple[str, str], b: Tuple[str, str]) -> bool:
     if a[0] != b[0]:
         return False
     pa, pb = a[1], b[1]
-    if not pa or not pb:
-        return True
-    if pa == pb:
-        return True
-    return pa.startswith(pb + "/") or pb.startswith(pa + "/")
+    return not pa or not pb or pa == pb or pa.startswith(pb + "/") or pb.startswith(pa + "/")
 
 
 def _any_scope_collision(
@@ -296,39 +338,40 @@ def _any_scope_collision(
 
 
 def _check_dag_acyclic(tasks: Dict[str, Dict[str, Any]]) -> None:
-    """3-color DFS cycle detection (avoids graphlib import for Py3.9 allowlist)."""
-    state: Dict[str, int] = {}
-
-    def _visit(tid: str) -> None:
-        st = state.get(tid, 0)
-        if st == 2:
-            return
-        if st == 1:
-            raise TeamError("DAG_CYCLE", f"dependency cycle detected involving {tid}", 3)
-        state[tid] = 1
-        task = tasks.get(tid)
-        if task:
-            for dep in task.get("depends_on") or []:
-                if dep in tasks:
-                    _visit(dep)
-        state[tid] = 2
-
-    for tid in sorted(tasks):
-        _visit(tid)
+    """Iterative Kahn topological sort (handles arbitrarily deep chains)."""
+    indeg: Dict[str, int] = {tid: 0 for tid in tasks}
+    adj: Dict[str, List[str]] = {tid: [] for tid in tasks}
+    for tid, task in tasks.items():
+        for dep in task.get("depends_on") or []:
+            if dep in tasks:
+                adj[dep].append(tid)
+                indeg[tid] += 1
+    q = collections.deque(sorted(tid for tid, d in indeg.items() if d == 0))
+    seen = 0
+    while q:
+        u = q.popleft()
+        seen += 1
+        for v in adj[u]:
+            indeg[v] -= 1
+            if indeg[v] == 0:
+                q.append(v)
+    if seen != len(tasks):
+        cyc = sorted(tid for tid, d in indeg.items() if d > 0)
+        raise TeamError("DAG_CYCLE", f"dependency cycle detected involving {cyc[0]}", 3)
 
 
 def _compute_quota_bp(
-    quota: Dict[str, Any], *, outstanding_bp: int = 0
+    quota: Dict[str, Any], *, outstanding_bp: int = 0, floor_bp: int = RESERVE_FLOOR_BP
 ) -> Tuple[int, int, int, int, List[str]]:
     """Return (remaining_bp, reserve_bp, cap_avail_bp, usable_bp, reasons)."""
     reasons: List[str] = []
     if bool(quota.get("is_metered_paid")) or bool(quota.get("authorized_paid")):
         reasons.append("paid_not_allowed")
-    rem_bp = _to_bp(quota.get("remaining_pct", 0.0), "remaining_pct")
-    raw_res_bp = _to_bp(quota.get("reserve_pct", RESERVE_FLOOR_PCT), "reserve_pct")
-    res_bp = max(RESERVE_FLOOR_BP, raw_res_bp)
-    max_c_bp = _to_bp(quota.get("max_contribution_pct", 0.0), "max_contribution_pct")
-    contrib_bp = _to_bp(quota.get("contributed_pct", 0.0), "contributed_pct")
+    rem_bp = _to_bp(quota.get("remaining_pct", 0.0), "remaining_pct", mode="floor")
+    raw_res_bp = _to_bp(quota.get("reserve_pct", RESERVE_FLOOR_PCT), "reserve_pct", mode="ceil")
+    res_bp = max(RESERVE_FLOOR_BP, floor_bp, raw_res_bp)
+    max_c_bp = _to_bp(quota.get("max_contribution_pct", 0.0), "max_contribution_pct", mode="floor")
+    contrib_bp = _to_bp(quota.get("contributed_pct", 0.0), "contributed_pct", mode="ceil")
     rem_avail_bp = max(0, rem_bp - res_bp)
     cap_avail_bp = max(0, max_c_bp - contrib_bp)
     usable_bp = max(0, min(rem_avail_bp, cap_avail_bp) - max(0, outstanding_bp))
@@ -343,21 +386,30 @@ def _compute_quota_bp(
     return (rem_bp, res_bp, cap_avail_bp, usable_bp, reasons)
 
 
-def _member_outstanding_bp(claims: Dict[str, Dict[str, Any]], member_id: str) -> int:
+def _claim_blocks_others(claim: Dict[str, Any], now: float, skew_sec: int) -> bool:
+    if claim.get("state") != "active":
+        return False
+    exp_ts = _parse_ts(claim.get("expires_at"))
+    return exp_ts is not None and now <= (exp_ts + skew_sec)
+
+
+def _member_outstanding_bp(claims: Dict[str, Dict[str, Any]], member_id: str, now: float, skew_sec: int) -> int:
     return sum(
-        int(c.get("reserved_bp", 0))
+        int(c["reserved_bp"])
         for c in claims.values()
-        if c.get("member_id") == member_id and c.get("state") == "active"
+        if c.get("member_id") == member_id and _claim_blocks_others(c, now, skew_sec)
     )
 
 
-def _member_task_counts(claims: Dict[str, Dict[str, Any]], member_id: str) -> Tuple[int, int]:
+def _member_task_counts(
+    claims: Dict[str, Dict[str, Any]], member_id: str, now: float, skew_sec: int
+) -> Tuple[int, int]:
     active = 0
     total = 0
     for c in claims.values():
         if c.get("member_id") != member_id:
             continue
-        if c.get("state") == "active":
+        if _claim_blocks_others(c, now, skew_sec):
             active += 1
             total += 1
         elif c.get("state") == "done":
@@ -375,6 +427,17 @@ def _redact_json_strings(obj: Any, label: str) -> None:
         for k, v in obj.items():
             _redact_json_strings(str(k), f"{label}.key")
             _redact_json_strings(v, f"{label}.{k}")
+
+
+def _public_provider_label(raw_prov: str, model_tier: str) -> str:
+    """Map provider + tier so untouched swarm_it.py infer_pool_tier matches exact tier."""
+    if model_tier == "lean":
+        base = re.sub(r"-+", "-", _FLAGSHIP_TOK_RE.sub("", raw_prov)).strip("-._") or "team"
+        return base if _LEAN_TOK_RE.search(base) else f"{base}-lean"
+    if model_tier == "standard":
+        base = re.sub(r"-+", "-", _LEAN_TOK_RE.sub("", _FLAGSHIP_TOK_RE.sub("", raw_prov))).strip("-._") or "team"
+        return base if "sonnet" in base.lower() else f"{base}-sonnet"
+    return raw_prov
 
 
 # ---------------------------------------------------------------------------
@@ -416,7 +479,8 @@ def _git(
 ) -> subprocess.CompletedProcess[bytes]:
     cmd = [
         "git", "-c", "core.hooksPath=/dev/null", "-c", "core.quotepath=false",
-        "-c", "submodule.recurse=false", "-c", "core.fsmonitor=false", "-c", "diff.external=",
+        "-c", "submodule.recurse=false", "-c", "core.fsmonitor=false",
+        "-c", "diff.external=", "-c", "diff.ignoreSubmodules=none",
     ]
     if work_tree is not None:
         cmd.extend(["-C", str(work_tree)])
@@ -425,17 +489,15 @@ def _git(
     cmd.extend(args)
     try:
         proc = subprocess.run(
-            cmd,
-            input=input_bytes,
-            capture_output=True,
-            timeout=timeout_sec,
-            env=_safe_git_env(extra_env),
-            check=False,
+            cmd, input=input_bytes, capture_output=True, timeout=timeout_sec,
+            env=_safe_git_env(extra_env), check=False,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
+        raise TeamError("GIT_TIMEOUT", f"git {args[0]} timed out", 4) from exc
+    except OSError as exc:
         raise TeamError("GIT_ERROR", f"git invocation failed: {type(exc).__name__}", 4) from exc
     if check and proc.returncode != 0:
-        err = _io.cjk_boundary_redact(proc.stderr.decode("utf-8", errors="replace").strip()[:240])
+        err = _sanitize_text(proc.stderr.decode("utf-8", errors="replace"), 200)
         raise TeamError("GIT_ERROR", f"git {args[0]} failed: {err}", 4)
     return proc
 
@@ -450,8 +512,7 @@ def _resolve_git_dir(repo_path: pathlib.Path) -> pathlib.Path:
     if dot_git.is_dir():
         return dot_git
     if dot_git.is_file():
-        proc = _git(None, ["rev-parse", "--git-dir"], work_tree=rp, check=True)
-        out = proc.stdout.decode("utf-8").strip()
+        out = _git(None, ["rev-parse", "--git-dir"], work_tree=rp, check=True).stdout.decode("utf-8").strip()
         p = pathlib.Path(out)
         return p if p.is_absolute() else (rp / p).resolve()
     raise TeamError("BAD_REPO", f"not a git repository: {rp.name}", 2)
@@ -469,15 +530,19 @@ def _withdrawn_flag(git_dir: pathlib.Path) -> pathlib.Path:
     return _local_dir(git_dir) / "WITHDRAWN"
 
 
-def _receipt_path(git_dir: pathlib.Path, task_id: str) -> pathlib.Path:
-    return _local_dir(git_dir) / "receipts" / f"{_check_id(task_id, 'task_id')}.json"
+def _sync_meta_path(git_dir: pathlib.Path) -> pathlib.Path:
+    return _local_dir(git_dir) / "last_sync.json"
+
+
+def _receipt_path(git_dir: pathlib.Path, task_id: str, *, pending: bool = False) -> pathlib.Path:
+    suf = ".pending.json" if pending else ".json"
+    return _local_dir(git_dir) / "receipts" / f"{_check_id(task_id, 'task_id')}{suf}"
 
 
 def _validate_ref_full(raw: Any) -> str:
     if not isinstance(raw, str) or not raw.startswith("refs/heads/"):
-        raise TeamError("BAD_REF", f"invalid coordination ref: {raw!r}", 2)
-    short = raw[len("refs/heads/"):]
-    return f"refs/heads/{_check_branch_name(short)}"
+        raise TeamError("BAD_REF", "invalid coordination ref", 2)
+    return f"refs/heads/{_check_branch_name(raw[len('refs/heads/'):])}"
 
 
 def _load_policy(git_dir: pathlib.Path) -> Dict[str, Any]:
@@ -496,6 +561,27 @@ def _save_policy(git_dir: pathlib.Path, policy: Dict[str, Any]) -> None:
     _io.atomic_write_text_durable(str(_policy_path(git_dir)), json.dumps(policy, indent=2) + "\n", mode=0o600)
 
 
+def _record_sync_meta(git_dir: pathlib.Path, ref: str, tip: Optional[str]) -> None:
+    meta = {"ref": ref, "tip": tip, "synced_at": time.time()}
+    _io.atomic_write_text_durable(str(_sync_meta_path(git_dir)), json.dumps(meta) + "\n", mode=0o600)
+
+
+def _is_sync_cache_stale(git_dir: pathlib.Path, ref: str, tip: Optional[str]) -> bool:
+    if not _has_origin(git_dir):
+        return False
+    sp = _sync_meta_path(git_dir)
+    if not sp.is_file() or sp.is_symlink():
+        return True
+    try:
+        meta = _io.read_json_strict(str(sp))
+    except (OSError, ValueError):
+        return True
+    if not isinstance(meta, dict) or meta.get("ref") != ref or meta.get("tip") != tip:
+        return True
+    st = meta.get("synced_at")
+    return not _is_num(st) or (time.time() - float(st)) > DEFAULT_CACHE_STALE_SEC
+
+
 def _has_origin(git_dir: pathlib.Path) -> bool:
     proc = _git(git_dir, ["remote", "get-url", "origin"], check=False)
     return proc.returncode == 0 and bool(proc.stdout.strip())
@@ -503,35 +589,11 @@ def _has_origin(git_dir: pathlib.Path) -> bool:
 
 def _tracking_ref(ref: str) -> str:
     full = _validate_ref_full(ref)
-    short = full[len("refs/heads/"):]
-    return f"refs/remotes/origin/{short}"
-
-
-def _fetch_tip(git_dir: pathlib.Path, ref: str, *, timeout_sec: float = DEFAULT_FETCH_TIMEOUT_SEC) -> Optional[str]:
-    """Fetch authoritative ref without '+' (so history rewind/delete fails closed)."""
-    full = _validate_ref_full(ref)
-    if not _has_origin(git_dir):
-        proc = _git(git_dir, ["rev-parse", "--verify", full], check=False)
-        return proc.stdout.decode("utf-8").strip() if proc.returncode == 0 else None
-    ls_out = _git(git_dir, ["ls-remote", "--heads", "origin", "--", full], timeout_sec=timeout_sec, check=True)
-    if not ls_out.stdout.strip():
-        if _local_tip(git_dir, full) is not None:
-            raise TeamError("REWIND_OR_FETCH", "remote ref disappeared (possible history wipe)", 4)
-        return None
-    tref = _tracking_ref(full)
-    proc = _git(git_dir, ["fetch", "--no-tags", "origin", f"{full}:{tref}"], timeout_sec=timeout_sec, check=False)
-    if proc.returncode != 0:
-        err = _io.cjk_boundary_redact(proc.stderr.decode("utf-8", errors="replace").strip()[:200])
-        raise TeamError("REWIND_OR_FETCH", f"fetch failed closed (possible rewind): {err}", 4)
-    rev = _git(git_dir, ["rev-parse", "--verify", tref], check=True)
-    oid = rev.stdout.decode("utf-8").strip()
-    if not _HEX_RE.match(oid):
-        raise TeamError("BAD_OID", "invalid fetched tip OID", 4)
-    return oid
+    return f"refs/remotes/origin/{full[len('refs/heads/'):]}"
 
 
 def _local_tip(git_dir: pathlib.Path, ref: str) -> Optional[str]:
-    tref = _tracking_ref(ref) if _has_origin(git_dir) else ref
+    tref = _tracking_ref(ref) if _has_origin(git_dir) else _validate_ref_full(ref)
     proc = _git(git_dir, ["rev-parse", "--verify", tref], check=False)
     if proc.returncode != 0:
         return None
@@ -539,11 +601,33 @@ def _local_tip(git_dir: pathlib.Path, ref: str) -> Optional[str]:
     return oid if _HEX_RE.match(oid) else None
 
 
+def _fetch_tip(git_dir: pathlib.Path, ref: str, *, timeout_sec: float = DEFAULT_FETCH_TIMEOUT_SEC) -> Optional[str]:
+    """Fetch authoritative ref without '+' (so history rewind/delete fails closed)."""
+    full = _validate_ref_full(ref)
+    if not _has_origin(git_dir):
+        return _local_tip(git_dir, full)
+    ls_out = _git(git_dir, ["ls-remote", "--heads", "origin", "--", full], timeout_sec=timeout_sec, check=True)
+    if not ls_out.stdout.strip():
+        if _local_tip(git_dir, full) is not None:
+            raise TeamError("REWIND_OR_FETCH", "remote ref disappeared (possible history wipe)", 4)
+        _record_sync_meta(git_dir, full, None)
+        return None
+    tref = _tracking_ref(full)
+    proc = _git(git_dir, ["fetch", "--no-tags", "origin", f"{full}:{tref}"], timeout_sec=timeout_sec, check=False)
+    if proc.returncode != 0:
+        err = _sanitize_text(proc.stderr.decode("utf-8", errors="replace"), 200)
+        raise TeamError("REWIND_OR_FETCH", f"fetch failed closed (possible rewind): {err}", 4)
+    oid = _git(git_dir, ["rev-parse", "--verify", tref], check=True).stdout.decode("utf-8").strip()
+    if not _HEX_RE.match(oid):
+        raise TeamError("BAD_OID", "invalid fetched tip OID", 4)
+    _record_sync_meta(git_dir, full, oid)
+    return oid
+
+
 def _is_ancestor(git_dir: pathlib.Path, anc: str, desc: str) -> bool:
     if not _HEX_RE.match(anc) or not _HEX_RE.match(desc):
         return False
-    proc = _git(git_dir, ["merge-base", "--is-ancestor", anc, desc], check=False)
-    return proc.returncode == 0
+    return _git(git_dir, ["merge-base", "--is-ancestor", anc, desc], check=False).returncode == 0
 
 
 def _known_coord_path(rel: str) -> Optional[Tuple[str, str]]:
@@ -587,42 +671,102 @@ def _read_blobs(git_dir: pathlib.Path, oids: Sequence[str]) -> Dict[str, bytes]:
     return out
 
 
+def _is_str_list(v: Any) -> bool:
+    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
 def _validate_loaded_record(bucket: str, name: str, obj: Dict[str, Any]) -> bool:
-    if obj.get("schema") != TEAM_SCHEMA:
+    if not isinstance(obj, dict) or type(obj.get("schema")) is not int or obj.get("schema") != TEAM_SCHEMA:
         return False
-    allowed_map = {
-        "team": _TEAM_KEYS,
-        "members": _MEMBER_KEYS,
-        "tasks": _TASK_KEYS,
-        "claims": _CLAIM_KEYS,
-        "results": _RESULT_KEYS,
-        "verdicts": _VERDICT_KEYS,
-    }
-    if set(obj.keys()) - allowed_map[bucket]:
+    if set(obj.keys()) - _BUCKET_KEYS[bucket]:
         return False
     id_field = {"members": "member_id", "tasks": "task_id", "claims": "task_id",
                 "results": "task_id", "verdicts": "task_id"}.get(bucket)
     if id_field and obj.get(id_field) != name:
         return False
-    if bucket == "members":
-        qs = obj.get("quotas")
-        if not isinstance(qs, list):
-            return False
-        for q in qs:
-            if not isinstance(q, dict) or (set(q.keys()) - _QUOTA_KEYS):
-                return False
-    elif bucket == "claims":
-        if obj.get("state") not in _CLAIM_STATES:
-            return False
-        rb = obj.get("reserved_bp", 0)
-        if isinstance(rb, bool) or not isinstance(rb, int) or rb < 0 or rb > 10000:
-            return False
-    elif bucket == "results" and obj.get("status") not in _RESULT_STATUSES:
-        return False
-    elif bucket == "verdicts" and obj.get("verdict") not in _VERDICTS:
-        return False
     try:
         _redact_json_strings(obj, bucket)
+        if bucket == "team":
+            if (
+                not isinstance(obj.get("team_id"), str)
+                or not _ID_RE.match(obj["team_id"])
+                or not _is_num(obj.get("reserve_floor_pct"))
+                or type(obj.get("authorized_paid")) is not bool
+                or obj.get("reset_policy") != "NO_RESET_FOREVER"
+                or not _is_int(obj.get("default_lease_sec"))
+                or not _is_int(obj.get("clock_skew_sec"))
+                or not _is_int(obj.get("heartbeat_ttl_sec"))
+            ):
+                return False
+        elif bucket == "members":
+            if (
+                not _is_int(obj.get("epoch")) or obj["epoch"] < 1
+                or type(obj.get("opt_in")) is not bool
+                or obj.get("status") not in ("active", "withdrawn")
+                or type(obj.get("authorized_paid")) is not bool
+                or _parse_ts(obj.get("updated_at")) is None
+                or not _is_int(obj.get("max_tasks")) or obj["max_tasks"] < 0
+                or not _is_int(obj.get("max_concurrent")) or obj["max_concurrent"] < 0
+                or not _is_str_list(obj.get("allowed_repos"))
+                or not _is_str_list(obj.get("allowed_branch_prefixes"))
+                or not isinstance(obj.get("quotas"), list)
+            ):
+                return False
+            for q in obj["quotas"]:
+                if (
+                    not isinstance(q, dict) or (set(q.keys()) - _QUOTA_KEYS)
+                    or not isinstance(q.get("provider"), str)
+                    or q.get("model_tier") not in _MODEL_TIERS
+                    or not _is_num(q.get("remaining_pct"))
+                    or not _is_num(q.get("reserve_pct"))
+                    or not _is_num(q.get("max_contribution_pct"))
+                    or not _is_num(q.get("contributed_pct"))
+                ):
+                    return False
+        elif bucket == "tasks":
+            if (
+                not isinstance(obj.get("repo"), str) or not _ID_RE.match(obj["repo"])
+                or not isinstance(obj.get("submitter"), str) or not _ID_RE.match(obj["submitter"])
+                or not isinstance(obj.get("base_ref"), str)
+                or not isinstance(obj.get("branch_prefix"), str)
+                or not _is_str_list(obj.get("write_scope"))
+                or not _is_str_list(obj.get("depends_on"))
+                or obj.get("tier") not in _TIERS
+                or not _is_int(obj.get("priority"))
+                or not _is_num(obj.get("budget_pct"))
+            ):
+                return False
+        elif bucket == "claims":
+            rb = obj.get("reserved_bp")
+            if (
+                obj.get("state") not in _CLAIM_STATES
+                or not _is_int(obj.get("epoch")) or obj["epoch"] < 1
+                or not _is_int(rb) or rb < 0 or rb > 10000
+                or not isinstance(obj.get("claim_id"), str) or not _TOKEN_RE.match(obj["claim_id"])
+                or not isinstance(obj.get("member_id"), str) or not _ID_RE.match(obj["member_id"])
+                or not isinstance(obj.get("branch"), str)
+                or _parse_ts(obj.get("expires_at")) is None
+            ):
+                return False
+        elif bucket == "results":
+            if (
+                obj.get("status") not in _RESULT_STATUSES
+                or not _is_int(obj.get("epoch")) or obj["epoch"] < 1
+                or not isinstance(obj.get("claim_id"), str) or not _TOKEN_RE.match(obj["claim_id"])
+                or not isinstance(obj.get("member_id"), str) or not _ID_RE.match(obj["member_id"])
+                or not isinstance(obj.get("commit_oid"), str) or not _HEX_RE.match(obj["commit_oid"])
+            ):
+                return False
+        elif bucket == "verdicts":
+            if (
+                obj.get("verdict") not in _VERDICTS
+                or type(obj.get("contract_ok")) is not bool
+                or not _is_int(obj.get("epoch")) or obj["epoch"] < 1
+                or not isinstance(obj.get("claim_id"), str) or not _TOKEN_RE.match(obj["claim_id"])
+                or not isinstance(obj.get("commit_oid"), str) or not _HEX_RE.match(obj["commit_oid"])
+                or not isinstance(obj.get("verifier"), str) or not _ID_RE.match(obj["verifier"])
+            ):
+                return False
     except TeamError:
         return False
     return True
@@ -630,13 +774,8 @@ def _validate_loaded_record(bucket: str, name: str, obj: Dict[str, Any]) -> bool
 
 def _load_state(git_dir: pathlib.Path, tip: Optional[str]) -> Dict[str, Any]:
     state: Dict[str, Any] = {
-        "team": None,
-        "members": {},
-        "tasks": {},
-        "claims": {},
-        "results": {},
-        "verdicts": {},
-        "ignored": [],
+        "team": None, "members": {}, "tasks": {}, "claims": {},
+        "results": {}, "verdicts": {}, "ignored": [], "unknown_files": [],
     }
     if not tip:
         return state
@@ -648,34 +787,46 @@ def _load_state(git_dir: pathlib.Path, tip: Optional[str]) -> Dict[str, Any]:
         meta, raw_path = rec.split(b"\t", 1)
         rel = raw_path.decode("utf-8", errors="replace")
         parts = meta.decode("ascii", errors="replace").split()
-        if len(parts) < 4:
-            state["ignored"].append(rel)
-            continue
-        mode, otype, oid, sz_s = parts[0], parts[1], parts[2], parts[3]
         slot = _known_coord_path(rel)
-        if slot is None or mode != "100644" or otype != "blob" or not sz_s.isdigit() or int(sz_s) > MAX_JSON_BYTES:
+        if slot is None:
+            state["unknown_files"].append(rel)
+            continue
+        if (
+            len(parts) < 4
+            or parts[0] != "100644"
+            or parts[1] != "blob"
+            or not parts[3].isdigit()
+            or int(parts[3]) > MAX_JSON_BYTES
+        ):
             state["ignored"].append(rel)
             continue
-        entries.append((slot[0], slot[1], oid))
+        entries.append((slot[0], slot[1], parts[2]))
     blobs = _read_blobs(git_dir, [e[2] for e in entries])
     for bucket, name, oid in entries:
+        rel = "team.json" if bucket == "team" else f"{bucket}/{name}.json"
         raw = blobs.get(oid)
         if raw is None:
-            state["ignored"].append(f"{bucket}/{name}.json")
+            state["ignored"].append(rel)
             continue
         try:
             obj = _io.loads_json_strict(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
-            state["ignored"].append(f"{bucket}/{name}.json")
+            state["ignored"].append(rel)
             continue
         if not isinstance(obj, dict) or not _validate_loaded_record(bucket, name, obj):
-            state["ignored"].append(f"{bucket}/{name}.json")
+            state["ignored"].append(rel)
             continue
         if bucket == "team":
             state["team"] = obj
         else:
             state[bucket][name] = obj
     return state
+
+
+def _encode_json(obj: Dict[str, Any], *, bucket: Optional[str] = None, name: Optional[str] = None) -> bytes:
+    if bucket is not None and name is not None and not _validate_loaded_record(bucket, name, obj):
+        raise TeamError("SCHEMA_WRITE_REJECT", f"refusing to write unreadable {bucket}/{name}", 3)
+    return (json.dumps(obj, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
 
 
 def _build_commit(
@@ -686,26 +837,26 @@ def _build_commit(
         if parent:
             _git(git_dir, ["read-tree", parent], extra_env=idx_env, check=True)
         for rel, data in sorted(updates.items()):
-            if _known_coord_path(rel) is None:
+            slot = _known_coord_path(rel)
+            if slot is None:
                 raise TeamError("BAD_COORD_PATH", f"refusing to write unexpected path: {rel}", 3)
             if data is None:
                 _git(git_dir, ["update-index", "--force-remove", "--", rel], extra_env=idx_env, check=True)
             else:
                 if len(data) > MAX_JSON_BYTES:
                     raise TeamError("OVERSIZE_JSON", f"payload exceeds {MAX_JSON_BYTES} bytes: {rel}", 2)
+                parsed = _io.loads_json_strict(data.decode("utf-8"))
+                if not _validate_loaded_record(slot[0], slot[1], parsed):
+                    raise TeamError("SCHEMA_WRITE_REJECT", f"record failed write-time validation: {rel}", 3)
                 h = _git(git_dir, ["hash-object", "-w", "--stdin"], input_bytes=data, extra_env=idx_env, check=True)
                 oid = h.stdout.decode("ascii").strip()
                 _git(
                     git_dir,
                     ["update-index", "--add", "--cacheinfo", f"100644,{oid},{rel}"],
-                    extra_env=idx_env,
-                    check=True,
+                    extra_env=idx_env, check=True,
                 )
         tree_oid = _git(git_dir, ["write-tree"], extra_env=idx_env, check=True).stdout.decode("ascii").strip()
-    args = ["commit-tree", tree_oid]
-    if parent:
-        args.extend(["-p", parent])
-    args.extend(["-m", message])
+    args = ["commit-tree", tree_oid, *(["-p", parent] if parent else []), "-m", message]
     return _git(git_dir, args, check=True).stdout.decode("ascii").strip()
 
 
@@ -713,26 +864,28 @@ def _push_cas(git_dir: pathlib.Path, new_commit: str, expected_parent: Optional[
     full = _validate_ref_full(ref)
     if not _has_origin(git_dir):
         old_oid = expected_parent if expected_parent else ("0" * len(new_commit))
-        proc = _git(git_dir, ["update-ref", full, new_commit, old_oid], check=False)
-        return proc.returncode == 0
-    proc = _git(git_dir, ["push", "origin", "--", f"{new_commit}:{full}"], timeout_sec=10.0, check=False)
-    if proc.returncode == 0:
-        _git(git_dir, ["update-ref", _tracking_ref(full), new_commit], check=False)
-        return True
-    err_txt = _io.cjk_boundary_redact(proc.stderr.decode("utf-8", errors="replace").strip()[:200])
+        return _git(git_dir, ["update-ref", full, new_commit, old_oid], check=False).returncode == 0
+    err_txt = ""
+    try:
+        proc = _git(git_dir, ["push", "origin", "--", f"{new_commit}:{full}"], timeout_sec=10.0, check=False)
+        if proc.returncode == 0:
+            _git(git_dir, ["update-ref", _tracking_ref(full), new_commit], check=False)
+            _record_sync_meta(git_dir, full, new_commit)
+            return True
+        err_txt = _sanitize_text(proc.stderr.decode("utf-8", errors="replace"), 200)
+    except TeamError as exc:
+        if exc.code != "GIT_TIMEOUT":
+            raise
+        err_txt = exc.message
     try:
         remote_tip = _fetch_tip(git_dir, full)
     except TeamError:
-        raise TeamError("GIT_ERROR", f"push failed and refetch failed: {err_txt}", 4)
+        raise TeamError("GIT_ERROR", f"push uncertain and refetch failed: {err_txt}", 4)
     if remote_tip and _is_ancestor(git_dir, new_commit, remote_tip):
         return True
     if remote_tip == expected_parent:
         raise TeamError("GIT_ERROR", f"push rejected without tip advance: {err_txt}", 4)
     return False
-
-
-def _encode_json(obj: Dict[str, Any]) -> bytes:
-    return (json.dumps(obj, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
 
 
 def _transact(
@@ -742,19 +895,25 @@ def _transact(
     message: str,
     *,
     max_tries: int = MAX_CAS_TRIES,
+    pre_push: Optional[Callable[[Any], None]] = None,
     on_commit: Optional[Callable[[Any], None]] = None,
+    allow_corrupt: bool = False,
 ) -> Tuple[Optional[str], Any]:
     lock_p = _local_dir(git_dir) / "team.lock"
     with _io.file_lock(str(lock_p), timeout_sec=15.0):
         for attempt in range(max_tries):
             tip = _fetch_tip(git_dir, ref)
             state = _load_state(git_dir, tip)
+            if not allow_corrupt and state["ignored"]:
+                raise TeamError("CORRUPT_COORD_STATE", f"unreadable record blocks mutation: {state['ignored'][0]}", 4)
             updates, meta = mutate(state)
             if not updates:
                 if on_commit:
                     on_commit(meta)
                 return (tip, meta)
             new_commit = _build_commit(git_dir, tip, updates, message)
+            if pre_push:
+                pre_push(meta)
             if _push_cas(git_dir, new_commit, tip, ref):
                 if on_commit:
                     on_commit(meta)
@@ -764,16 +923,16 @@ def _transact(
     raise TeamError("CAS_CONTENTION", "CAS push contention exhausted retries; do not start work", 4)
 
 
-def _write_receipt(git_dir: pathlib.Path, task_id: str, receipt: Dict[str, Any]) -> None:
+def _write_receipt(git_dir: pathlib.Path, task_id: str, receipt: Dict[str, Any], *, pending: bool = False) -> None:
     _io.atomic_write_text_durable(
-        str(_receipt_path(git_dir, task_id)),
+        str(_receipt_path(git_dir, task_id, pending=pending)),
         json.dumps(receipt, indent=2) + "\n",
         mode=0o600,
     )
 
 
-def _read_receipt(git_dir: pathlib.Path, task_id: str) -> Optional[Dict[str, Any]]:
-    rp = _receipt_path(git_dir, task_id)
+def _read_receipt(git_dir: pathlib.Path, task_id: str, *, pending: bool = False) -> Optional[Dict[str, Any]]:
+    rp = _receipt_path(git_dir, task_id, pending=pending)
     if not rp.is_file() or rp.is_symlink():
         return None
     try:
@@ -781,6 +940,16 @@ def _read_receipt(git_dir: pathlib.Path, task_id: str) -> Optional[Dict[str, Any
         return data if isinstance(data, dict) else None
     except (OSError, ValueError):
         return None
+
+
+def _promote_pending_receipt(git_dir: pathlib.Path, task_id: str, receipt: Dict[str, Any]) -> None:
+    _write_receipt(git_dir, task_id, receipt, pending=False)
+    pp = _receipt_path(git_dir, task_id, pending=True)
+    try:
+        if pp.exists():
+            pp.unlink()
+    except OSError:
+        pass
 
 
 def _resolve_repo_arg(team_repo: Optional[str]) -> pathlib.Path:
@@ -794,12 +963,32 @@ def _resolve_repo_arg(team_repo: Optional[str]) -> pathlib.Path:
 # Eligibility & quota status (SWARM_IT_REMOTE_CLI contract)
 # ---------------------------------------------------------------------------
 
+def _team_policy_params(state: Dict[str, Any]) -> Tuple[int, int, int, int]:
+    """Return (floor_bp, default_lease_sec, skew_sec, ttl_sec) enforcing team.json."""
+    team = state.get("team") or {}
+    if team:
+        if bool(team.get("authorized_paid")):
+            raise TeamError("PAID_FORBIDDEN", "team.json enables authorized_paid", 3)
+        if team.get("reset_policy") != "NO_RESET_FOREVER":
+            raise TeamError("BAD_TEAM_POLICY", "team.json reset_policy must be NO_RESET_FOREVER", 3)
+    floor_bp = max(
+        RESERVE_FLOOR_BP,
+        _to_bp(team.get("reserve_floor_pct", RESERVE_FLOOR_PCT), "reserve_floor_pct", mode="ceil"),
+    )
+    def_lease = max(60, min(MAX_LEASE_SEC, int(team.get("default_lease_sec", DEFAULT_LEASE_SEC))))
+    skew_sec = max(0, min(3600, int(team.get("clock_skew_sec", DEFAULT_CLOCK_SKEW_SEC))))
+    ttl_sec = max(60, int(team.get("heartbeat_ttl_sec", DEFAULT_HEARTBEAT_TTL_SEC)))
+    return (floor_bp, def_lease, skew_sec, ttl_sec)
+
+
 def _is_dep_satisfied(dep_id: str, state: Dict[str, Any]) -> bool:
     res = state["results"].get(dep_id)
     ver = state["verdicts"].get(dep_id)
     if not res or not ver:
         return False
     if res.get("status") != "completed" or ver.get("verdict") != "PASS" or not ver.get("contract_ok"):
+        return False
+    if ver.get("verifier") == res.get("member_id"):
         return False
     return (
         res.get("claim_id") == ver.get("claim_id")
@@ -832,7 +1021,7 @@ def _member_allowed_for_task(member: Dict[str, Any], task: Dict[str, Any]) -> Tu
 
 def _build_quota_status(
     team_repo: Optional[str], *, sync: bool = False, now_iso: Optional[str] = None,
-    preloaded_state: Optional[Dict[str, Any]] = None,
+    preloaded_state: Optional[Dict[str, Any]] = None, cache_stale_override: Optional[bool] = None,
 ) -> Dict[str, Any]:
     global_policy = {"stop_dispatch_below_pct": RESERVE_FLOOR_PCT, "dispatch_paused": False}
     raw = team_repo or os.environ.get(TEAM_REPO_ENV, "")
@@ -856,128 +1045,100 @@ def _build_quota_status(
     local_withdrawn = _withdrawn_flag(git_dir).is_file()
     local_mid = str(local_pol.get("member_id") or "")
 
-    cache_stale = False
+    cache_stale = bool(cache_stale_override) if cache_stale_override is not None else False
     if preloaded_state is not None:
         state = preloaded_state
     else:
         if sync and _has_origin(git_dir):
             try:
-                tip = _fetch_tip(git_dir, ref, timeout_sec=DEFAULT_FETCH_TIMEOUT_SEC)
-            except TeamError:
+                with _io.file_lock(str(_local_dir(git_dir) / "team.lock"), timeout_sec=10.0):
+                    tip = _fetch_tip(git_dir, ref, timeout_sec=DEFAULT_FETCH_TIMEOUT_SEC)
+            except (TeamError, TimeoutError):
                 tip = _local_tip(git_dir, ref)
                 cache_stale = True
         else:
             tip = _local_tip(git_dir, ref)
-            if now_iso is None and _has_origin(git_dir):
-                fh = git_dir / "FETCH_HEAD"
-                if fh.is_file() and (time.time() - fh.stat().st_mtime) > DEFAULT_CACHE_STALE_SEC:
-                    cache_stale = True
+            if now_iso is None:
+                cache_stale = _is_sync_cache_stale(git_dir, ref, tip)
         state = _load_state(git_dir, tip)
-    team = state.get("team") or {}
-    ttl_sec = int(team.get("heartbeat_ttl_sec") or DEFAULT_HEARTBEAT_TTL_SEC)
-    machines: List[Dict[str, Any]] = []
 
+    try:
+        floor_bp, _, skew_sec, ttl_sec = _team_policy_params(state)
+    except TeamError:
+        return {"global_policy": {"stop_dispatch_below_pct": RESERVE_FLOOR_PCT, "dispatch_paused": True},
+                "machines": []}
+
+    machines: List[Dict[str, Any]] = []
     for mid in sorted(state["members"]):
         m = state["members"][mid]
         is_self_withdrawn = local_withdrawn and mid == local_mid
         opt_in = bool(m.get("opt_in")) and m.get("status") == "active" and not is_self_withdrawn
         upd_ts = _parse_ts(m.get("updated_at"))
         is_stale = upd_ts is None or (now - upd_ts) > ttl_sec or cache_stale
-        active_cnt, total_cnt = _member_task_counts(state["claims"], mid)
-        out_bp = _member_outstanding_bp(state["claims"], mid)
-        cap_tasks = int(m.get("max_tasks", DEFAULT_MAX_TASKS))
-        cap_conc = int(m.get("max_concurrent", DEFAULT_MAX_CONCURRENT))
+        active_cnt, total_cnt = _member_task_counts(state["claims"], mid, now, skew_sec)
+        out_bp = _member_outstanding_bp(state["claims"], mid, now, skew_sec)
+        cap_tasks = int(m["max_tasks"])
+        cap_conc = int(m["max_concurrent"])
         task_blocked = total_cnt >= cap_tasks or active_cnt >= cap_conc
-        m_reason: Optional[str] = None
-        if not opt_in:
-            m_reason = "withdrawn"
-        elif is_stale:
-            m_reason = "stale_cache" if cache_stale else "stale_member"
-        elif task_blocked:
-            m_reason = "task_cap_reached"
+        m_reason = (
+            "withdrawn" if not opt_in
+            else ("stale_cache" if cache_stale else ("stale_member" if is_stale else (
+                "task_cap_reached" if task_blocked else None
+            )))
+        )
         online = opt_in and not is_stale
-        paused = not opt_in
-
         quotas_out: List[Dict[str, Any]] = []
         best_usable = 0.0
         best_reset: Optional[str] = None
         for q in m.get("quotas") or []:
-            if not isinstance(q, dict):
-                continue
             try:
-                _, _, _, usable_bp, q_reasons = _compute_quota_bp(q, outstanding_bp=out_bp)
+                _, _, _, usable_bp, q_reasons = _compute_quota_bp(q, outstanding_bp=out_bp, floor_bp=floor_bp)
             except TeamError:
-                quotas_out.append(
-                    {
-                        "provider": str(q.get("provider") or "unknown"),
-                        "status": "blocked",
-                        "blocked": True,
-                        "remaining_pct": 0.0,
-                        "reset_at": None,
-                        "updated_at": q.get("measured_at") or m.get("updated_at"),
-                    }
-                )
-                continue
+                q_reasons = ["invalid_quota"]
+                usable_bp = 0
             if bool(m.get("authorized_paid")):
                 q_reasons.append("paid_not_allowed")
-            reset_ts = _parse_ts(q.get("reset_at"))
+            raw_rst = q.get("reset_at")
+            reset_ts = _parse_ts(raw_rst)
             exp_ts = _parse_ts(q.get("expires_at"))
-            if reset_ts is not None and reset_ts <= now:
+            if raw_rst is not None and (reset_ts is None or reset_ts <= now):
                 q_reasons.append("reset_passed_stale")
             if exp_ts is None or exp_ts <= now:
                 q_reasons.append("offer_expired")
             usable_pct = round(usable_bp / 100.0, 2)
             blocked = bool(m_reason) or bool(q_reasons)
-            # Expose shared headroom only (10 + usable) so private remaining balance stays hidden.
             shared_rem = round(RESERVE_FLOOR_PCT + usable_pct, 2) if (not blocked and usable_pct > 0) else 0.0
             status_lbl = "exhausted" if usable_pct <= 0.0 else ("blocked" if blocked else "eligible")
-            raw_prov = str(q.get("provider") or "codex")
             m_tier = str(q.get("model_tier") or "standard")
-            # Encode non-flagship tier in provider label so untouched swarm_it.py infers lean/standard accurately.
-            if m_tier == "lean" and "lean" not in raw_prov.lower():
-                pub_prov = f"{raw_prov}-lean"
-            elif m_tier == "standard" and "sonnet" not in raw_prov.lower() and "standard" not in raw_prov.lower():
-                pub_prov = f"{raw_prov}-sonnet"
-            else:
-                pub_prov = raw_prov
+            pub_prov = _public_provider_label(str(q.get("provider") or "codex"), m_tier)
             quotas_out.append(
                 {
-                    "provider": pub_prov,
-                    "model_tier": m_tier,
-                    "status": status_lbl,
-                    "blocked": blocked,
-                    "remaining_pct": shared_rem,
-                    "reset_at": q.get("reset_at"),
-                    "updated_at": q.get("measured_at") or m.get("updated_at"),
+                    "provider": pub_prov, "model_tier": m_tier, "status": status_lbl,
+                    "blocked": blocked, "remaining_pct": shared_rem,
+                    "reset_at": raw_rst, "updated_at": q.get("measured_at") or m.get("updated_at"),
                 }
             )
             if not blocked and usable_pct > best_usable:
                 best_usable = usable_pct
-                best_reset = q.get("reset_at")
+                best_reset = raw_rst
 
         gate_blocked = bool(m_reason) or best_usable <= 0.0
         gate_reason = m_reason or ("no_shared_quota" if best_usable <= 0.0 else None)
         gate_rem = round(RESERVE_FLOOR_PCT + best_usable, 2) if not gate_blocked else 0.0
         machines.append(
             {
-                "id": mid,
-                "online": online,
-                "last_seen_at": m.get("updated_at"),
+                "id": mid, "online": online, "last_seen_at": m.get("updated_at"),
                 "metadata": {
-                    "view": "shared",
-                    "allowed_repos": list(m.get("allowed_repos") or []),
-                    "allowed_branch_prefixes": list(m.get("allowed_branch_prefixes") or []),
-                    "active_claims": active_cnt,
-                    "max_concurrent": cap_conc,
+                    "view": "shared", "allowed_repos": list(m["allowed_repos"]),
+                    "allowed_branch_prefixes": list(m["allowed_branch_prefixes"]),
+                    "active_claims": active_cnt, "max_concurrent": cap_conc,
                 },
                 "dispatch_gate": {
-                    "blocked": gate_blocked,
-                    "reason": gate_reason,
+                    "blocked": gate_blocked, "reason": gate_reason,
                     "effective_stop_below_pct": RESERVE_FLOOR_PCT,
-                    "remaining_pct": gate_rem,
-                    "reset_at": best_reset,
+                    "remaining_pct": gate_rem, "reset_at": best_reset,
                 },
-                "quota_policy": {"dispatch_paused": paused},
+                "quota_policy": {"dispatch_paused": not opt_in},
                 "quotas": quotas_out,
             }
         )
@@ -993,8 +1154,7 @@ def cmd_init(args: argparse.Namespace) -> Dict[str, Any]:
     member_id = _check_id(args.member, "member_id")
     team_id = _check_id(args.team_id or "default-team", "team_id")
     raw_ref = args.ref[len("refs/heads/"):] if args.ref.startswith("refs/heads/") else args.ref
-    ref = _check_branch_name(raw_ref)
-    full_ref = f"refs/heads/{ref}"
+    full_ref = f"refs/heads/{_check_branch_name(raw_ref)}"
     if not rp.exists():
         rp.mkdir(parents=True, exist_ok=True)
         _git(None, ["init", "--bare", str(rp)], check=True)
@@ -1006,41 +1166,43 @@ def cmd_init(args: argparse.Namespace) -> Dict[str, Any]:
             or args.remote.lower().startswith(("ext::", "fd::"))
         ):
             raise TeamError("BAD_REMOTE", "unsafe remote URL or path")
-        if _has_origin(git_dir):
-            _git(git_dir, ["remote", "set-url", "origin", "--", args.remote], check=True)
-        else:
-            _git(git_dir, ["remote", "add", "origin", "--", args.remote], check=True)
-    repo_map: Dict[str, str] = {}
+        subcmd = "set-url" if _has_origin(git_dir) else "add"
+        _git(git_dir, ["remote", subcmd, "origin", "--", args.remote], check=True)
+    prev_pol: Dict[str, Any] = {}
+    try:
+        prev_pol = _load_policy(git_dir)
+    except TeamError:
+        pass
+    repo_map = dict(prev_pol.get("repo_map") or {})
     for spec in args.repo_map or []:
         if "=" not in spec:
-            raise TeamError("BAD_REPO_MAP", f"expected alias=path, got {spec!r}")
+            raise TeamError("BAD_REPO_MAP", "expected alias=path")
         alias, path_s = spec.split("=", 1)
         repo_map[_check_id(alias, "repo alias")] = str(pathlib.Path(path_s).expanduser().resolve())
+    trusted = (
+        [_check_id(x, "submitter") for x in args.trusted_submitter]
+        if args.trusted_submitter
+        else list(prev_pol.get("trusted_submitters") or [])
+    )
     policy = {
-        "schema": TEAM_SCHEMA,
-        "team_id": team_id,
-        "member_id": member_id,
-        "ref": full_ref,
-        "repo_map": repo_map,
-        "trusted_submitters": [_check_id(x, "submitter") for x in (args.trusted_submitter or [])],
+        "schema": TEAM_SCHEMA, "team_id": team_id, "member_id": member_id,
+        "ref": full_ref, "repo_map": repo_map, "trusted_submitters": trusted,
     }
     _save_policy(git_dir, policy)
 
     def _mutate(state: Dict[str, Any]) -> Tuple[Dict[str, Optional[bytes]], Dict[str, Any]]:
         if state["team"] is not None:
             return ({}, {"team_created": False, "team_id": state["team"].get("team_id")})
+        if state["unknown_files"]:
+            raise TeamError("NOT_A_TEAM_REPO", "refusing to init over non-empty project branch", 3)
         team_obj = {
-            "schema": TEAM_SCHEMA,
-            "team_id": team_id,
-            "ref": full_ref,
-            "reserve_floor_pct": RESERVE_FLOOR_PCT,
-            "authorized_paid": False,
-            "reset_policy": "NO_RESET_FOREVER",
-            "default_lease_sec": DEFAULT_LEASE_SEC,
-            "clock_skew_sec": DEFAULT_CLOCK_SKEW_SEC,
-            "heartbeat_ttl_sec": DEFAULT_HEARTBEAT_TTL_SEC,
+            "schema": TEAM_SCHEMA, "team_id": team_id, "ref": full_ref,
+            "reserve_floor_pct": RESERVE_FLOOR_PCT, "authorized_paid": False,
+            "reset_policy": "NO_RESET_FOREVER", "default_lease_sec": DEFAULT_LEASE_SEC,
+            "clock_skew_sec": DEFAULT_CLOCK_SKEW_SEC, "heartbeat_ttl_sec": DEFAULT_HEARTBEAT_TTL_SEC,
         }
-        return ({"team.json": _encode_json(team_obj)}, {"team_created": True, "team_id": team_id})
+        return ({"team.json": _encode_json(team_obj, bucket="team", name="team")},
+                {"team_created": True, "team_id": team_id})
 
     tip, meta = _transact(git_dir, full_ref, _mutate, "swarm-team: init")
     return {"ok": True, "team_repo": str(rp), "member_id": member_id, "tip": tip, **meta}
@@ -1055,86 +1217,87 @@ def cmd_advertise(args: argparse.Namespace) -> Dict[str, Any]:
     pol = _load_policy(git_dir)
     mid = _check_id(args.member or pol.get("member_id"), "member_id")
     ref = str(pol.get("ref") or DEFAULT_REF)
-    now = _now_ts(args.now)
     allowed_repos = sorted({_check_id(r, "allowed_repo") for r in (args.allowed_repo or [])})
-    if not allowed_repos:
-        raise TeamError("EMPTY_ALLOWLIST", "at least one --allowed-repo is required", 2)
     prefixes = sorted({_check_branch_prefix(p) for p in (args.allowed_branch_prefix or [])})
-    if not prefixes:
-        raise TeamError("EMPTY_ALLOWLIST", "at least one --allowed-branch-prefix ending in '/' is required", 2)
-    raw_res_bp = _to_bp(args.reserve_pct, "reserve_pct")
-    eff_res_bp = max(RESERVE_FLOOR_BP, raw_res_bp)
-    eff_res = eff_res_bp / 100.0
-    adv_started_ns = time.time_ns()
-    reset_at = args.reset_at
-    if reset_at and _parse_ts(reset_at) is None:
-        raise TeamError("BAD_TIMESTAMP", f"invalid --reset-at: {reset_at}")
+    if not allowed_repos or not prefixes:
+        raise TeamError("EMPTY_ALLOWLIST", "at least one --allowed-repo and --allowed-branch-prefix required", 2)
+    eff_res_bp = max(RESERVE_FLOOR_BP, _to_bp(args.reserve_pct, "reserve_pct", mode="ceil"))
+    rem_bp_in = _to_bp(args.remaining_pct, "remaining_pct", mode="floor")
+    max_c_bp = _to_bp(args.max_contribution_pct, "max_contribution_pct", mode="floor")
+    init_contrib_bp = (
+        _to_bp(args.contributed_pct, "contributed_pct", mode="ceil")
+        if args.contributed_pct is not None
+        else None
+    )
+    norm_rst: Optional[str] = None
+    if args.reset_at is not None:
+        parsed_rst = _parse_ts(args.reset_at)
+        if parsed_rst is None:
+            raise TeamError("BAD_TIMESTAMP", "invalid --reset-at timestamp")
+        norm_rst = _fmt_iso(parsed_rst)
     ttl_min = max(5, min(1440, int(args.ttl_min)))
     tier = args.model_tier
     if tier not in _MODEL_TIERS:
         raise TeamError("BAD_TIER", f"invalid model_tier: {tier}")
-    raw_contrib = args.contributed_pct
-    if raw_contrib is not None:
-        init_contrib_bp = _to_bp(raw_contrib, "contributed_pct")
-    else:
-        init_contrib_bp = None
-    q_base: Dict[str, Any] = {
-        "provider": _check_id(args.provider, "provider"),
-        "model_tier": tier,
-        "remaining_pct": _to_bp(args.remaining_pct, "remaining_pct") / 100.0,
-        "reserve_pct": _to_bp(eff_res, "reserve_pct") / 100.0,
-        "max_contribution_pct": _to_bp(args.max_contribution_pct, "max_contribution_pct") / 100.0,
-        "contributed_pct": (init_contrib_bp or 0) / 100.0,
-        "reset_at": reset_at,
-        "measured_at": _fmt_iso(now),
-        "expires_at": _fmt_iso(now + ttl_min * 60),
-        "is_metered_paid": False,
-        "authorized_paid": False,
-    }
-    _compute_quota_bp(q_base)
+    prov = _check_id(args.provider, "provider")
+    adv_started_ns = time.time_ns()
 
     def _mutate(state: Dict[str, Any]) -> Tuple[Dict[str, Optional[bytes]], Dict[str, Any]]:
+        wflag = _withdrawn_flag(git_dir)
+        if mid == pol.get("member_id") and wflag.exists() and wflag.stat().st_mtime_ns > adv_started_ns:
+            raise TeamError("WITHDRAWN", "withdrawal occurred during advertise", 3)
+        now = _now_ts(args.now)
+        floor_bp, _, skew_sec, _ = _team_policy_params(state)
         prev = state["members"].get(mid) or {}
         next_epoch = int(prev.get("epoch", 0)) + 1
-        q_obj = dict(q_base)
         prev_qs = prev.get("quotas") or []
         prev_q = prev_qs[0] if prev_qs and isinstance(prev_qs[0], dict) else {}
-        prev_contrib_bp = _to_bp(prev_q.get("contributed_pct", 0.0), "contributed_pct") if prev_q else 0
+        prev_contrib_bp = _to_bp(prev_q.get("contributed_pct", 0.0), "contributed_pct", mode="ceil") if prev_q else 0
+        prev_rst = _parse_ts(prev_q.get("reset_at"))
+        eff_rst = norm_rst if norm_rst is not None else prev_q.get("reset_at")
+        new_rst = _parse_ts(eff_rst)
+        # Prevent two-step reset bypass: while contributed_pct > 0 and window active, cannot move reset earlier.
+        if prev_contrib_bp > 0 and prev_rst is not None and now < prev_rst:
+            if new_rst is None or new_rst < prev_rst:
+                raise TeamError("NO_RESET_FOREVER", "cannot pull reset_at earlier during active contribution window", 3)
         if init_contrib_bp is None:
-            q_obj["contributed_pct"] = prev_contrib_bp / 100.0
+            final_contrib_bp = prev_contrib_bp
         elif init_contrib_bp < prev_contrib_bp:
-            prev_rst = _parse_ts(prev_q.get("reset_at"))
-            new_rst = _parse_ts(reset_at)
             if prev_rst is None or new_rst is None or now < prev_rst or new_rst <= prev_rst:
                 raise TeamError(
                     "NO_RESET_FOREVER",
-                    "cannot lower contributed_pct before prior reset expires with a later window",
-                    3,
+                    "cannot lower contributed_pct before prior reset expires with a later window", 3,
                 )
+            final_contrib_bp = init_contrib_bp
+        else:
+            final_contrib_bp = init_contrib_bp
+        q_obj = {
+            "provider": prov, "model_tier": tier,
+            "remaining_pct": rem_bp_in / 100.0,
+            "reserve_pct": max(eff_res_bp, floor_bp) / 100.0,
+            "max_contribution_pct": max_c_bp / 100.0,
+            "contributed_pct": final_contrib_bp / 100.0,
+            "reset_at": eff_rst, "measured_at": _fmt_iso(now),
+            "expires_at": _fmt_iso(now + ttl_min * 60),
+            "is_metered_paid": False, "authorized_paid": False,
+        }
         member_obj = {
-            "schema": TEAM_SCHEMA,
-            "member_id": mid,
-            "epoch": next_epoch,
-            "opt_in": True,
-            "status": "active",
-            "authorized_paid": False,
+            "schema": TEAM_SCHEMA, "member_id": mid, "epoch": next_epoch,
+            "opt_in": True, "status": "active", "authorized_paid": False,
             "updated_at": _fmt_iso(now),
             "max_tasks": max(1, int(args.max_tasks)),
             "max_concurrent": max(1, int(args.max_concurrent)),
-            "allowed_repos": allowed_repos,
-            "allowed_branch_prefixes": prefixes,
+            "allowed_repos": allowed_repos, "allowed_branch_prefixes": prefixes,
             "quotas": [q_obj],
         }
-        out_bp = _member_outstanding_bp(state["claims"], mid)
-        _, _, _, usable_bp, q_reasons = _compute_quota_bp(q_obj, outstanding_bp=out_bp)
+        out_bp = _member_outstanding_bp(state["claims"], mid, now, skew_sec)
+        _, _, _, usable_bp, q_reasons = _compute_quota_bp(q_obj, outstanding_bp=out_bp, floor_bp=floor_bp)
         return (
-            {f"members/{mid}.json": _encode_json(member_obj)},
+            {f"members/{mid}.json": _encode_json(member_obj, bucket="members", name=mid)},
             {
-                "member_id": mid,
-                "epoch": next_epoch,
+                "member_id": mid, "epoch": next_epoch,
                 "effective_reserve_pct": q_obj["reserve_pct"],
-                "usable_shared_pct": round(usable_bp / 100.0, 2),
-                "reasons": q_reasons,
+                "usable_shared_pct": round(usable_bp / 100.0, 2), "reasons": q_reasons,
             },
         )
 
@@ -1156,37 +1319,31 @@ def cmd_withdraw(args: argparse.Namespace) -> Dict[str, Any]:
     pol = _load_policy(git_dir)
     mid = _check_id(args.member or pol.get("member_id"), "member_id")
     ref = str(pol.get("ref") or DEFAULT_REF)
-    now = _now_ts(args.now)
-    # Create local kill switch before lock or network so local claims stop instantly.
     if mid == pol.get("member_id"):
-        _io.atomic_write_text_durable(str(_withdrawn_flag(git_dir)), _fmt_iso(now) + "\n", mode=0o600)
+        _io.atomic_write_text_durable(str(_withdrawn_flag(git_dir)), _fmt_iso(_now_ts(args.now)) + "\n", mode=0o600)
     release_inflight = args.in_flight == "release"
 
     def _mutate(state: Dict[str, Any]) -> Tuple[Dict[str, Optional[bytes]], Dict[str, Any]]:
+        now = _now_ts(args.now)
         prev = state["members"].get(mid) or {}
         next_epoch = int(prev.get("epoch", 0)) + 1
         member_obj = {
-            "schema": TEAM_SCHEMA,
-            "member_id": mid,
-            "epoch": next_epoch,
-            "opt_in": False,
-            "status": "withdrawn",
-            "authorized_paid": False,
-            "updated_at": _fmt_iso(now),
-            "max_tasks": int(prev.get("max_tasks", 0)),
-            "max_concurrent": 0,
-            "allowed_repos": [],
-            "allowed_branch_prefixes": [],
+            "schema": TEAM_SCHEMA, "member_id": mid, "epoch": next_epoch,
+            "opt_in": False, "status": "withdrawn", "authorized_paid": False,
+            "updated_at": _fmt_iso(now), "max_tasks": int(prev.get("max_tasks", 0)),
+            "max_concurrent": 0, "allowed_repos": [], "allowed_branch_prefixes": [],
             "quotas": list(prev.get("quotas") or []),
         }
-        updates: Dict[str, Optional[bytes]] = {f"members/{mid}.json": _encode_json(member_obj)}
+        updates: Dict[str, Optional[bytes]] = {
+            f"members/{mid}.json": _encode_json(member_obj, bucket="members", name=mid)
+        }
         released: List[str] = []
         kept: List[str] = []
         for tid, claim in sorted(state["claims"].items()):
             if claim.get("member_id") == mid and claim.get("state") == "active":
                 if release_inflight:
                     new_c = dict(claim, state="released", released_at=_fmt_iso(now))
-                    updates[f"claims/{tid}.json"] = _encode_json(new_c)
+                    updates[f"claims/{tid}.json"] = _encode_json(new_c, bucket="claims", name=tid)
                     released.append(tid)
                 else:
                     kept.append(tid)
@@ -1195,90 +1352,71 @@ def cmd_withdraw(args: argparse.Namespace) -> Dict[str, Any]:
     try:
         tip, meta = _transact(git_dir, ref, _mutate, f"swarm-team: withdraw {mid}")
     except TeamError as exc:
-        return {
-            "ok": False,
-            "member_id": mid,
-            "status": "LOCAL_ONLY",
-            "error": exc.code,
-            "message": exc.message,
-        }
+        return {"ok": False, "member_id": mid, "status": "LOCAL_ONLY", "error": exc.code, "message": exc.message}
     return {"ok": True, "member_id": mid, "status": "withdrawn", "tip": tip, **meta}
 
 
 def _validate_task_dict(raw: Dict[str, Any], default_submitter: str, now_iso: str) -> Dict[str, Any]:
     _check_keys(raw, _TASK_KEYS, "task")
-    tid = _check_id(raw.get("task_id") or raw.get("id"), "task_id")
+    tid = _check_id(raw.get("task_id"), "task_id")
     submitter = _check_id(raw.get("submitter") or default_submitter, "submitter")
     repo_id = _check_id(raw.get("repo"), "task.repo")
-    base_ref = _check_oid_or_ref(str(raw.get("base_ref") or "HEAD"), "base_ref")
+    base_ref = _check_oid_or_ref(str(raw.get("base_ref") or "main"), "base_ref")
     b_pref = _check_branch_prefix(str(raw.get("branch_prefix") or "team/"))
-    raw_scopes = raw.get("write_scope") or []
+    raw_scopes = raw.get("write_scope")
+    if raw_scopes is None:
+        raw_scopes = []
     if not isinstance(raw_scopes, list):
         raise TeamError("BAD_SCHEMA", f"task {tid}: write_scope must be list")
     canon_scopes = [_canonical_scope_str(str(s), repo_id) for s in raw_scopes]
-    deps = raw.get("depends_on") or []
-    if not isinstance(deps, list):
+    raw_deps = raw.get("depends_on")
+    if raw_deps is None:
+        raw_deps = []
+    if not isinstance(raw_deps, list):
         raise TeamError("BAD_SCHEMA", f"task {tid}: depends_on must be list")
-    clean_deps = sorted({_check_id(d, "depends_on") for d in deps})
+    clean_deps = sorted({_check_id(d, "depends_on") for d in raw_deps})
     if tid in clean_deps:
         raise TeamError("DAG_CYCLE", f"task {tid} cannot depend on itself", 3)
     tier = str(raw.get("tier") or "T3").upper()
     if tier not in _TIERS:
-        raise TeamError("BAD_TIER", f"task {tid}: invalid tier {tier}")
+        raise TeamError("BAD_TIER", f"task {tid}: invalid tier")
+    pri_raw = raw.get("priority", 50)
+    if not _is_int(pri_raw):
+        raise TeamError("BAD_SCHEMA", f"task {tid}: priority must be int")
     size = str(raw.get("size") or "M").upper()
     if size not in _SIZE_BUDGET_PCT:
         raise TeamError("BAD_SIZE", f"task {tid}: size must be S, M, or L")
-    budget_bp = _to_bp(raw.get("budget_pct", _SIZE_BUDGET_PCT[size]), "budget_pct", lo=1, hi=10000)
+    budget_bp = _to_bp(raw.get("budget_pct", _SIZE_BUDGET_PCT[size]), "budget_pct", lo=1, hi=10000, mode="ceil")
     prefer = _check_id(raw["prefer"], "prefer") if raw.get("prefer") else None
     brief_path = str(raw.get("brief_path") or "")
     if brief_path:
         brief_path = _check_clean_str(brief_path, "brief_path", max_len=240)
-        if not _io.is_safe_rel_path(brief_path) or any(
-            _io.is_sensitive_filename(seg) for seg in brief_path.split("/")
-        ):
+        if not _io.is_safe_rel_path(brief_path) or _has_sensitive_segment(brief_path):
             raise TeamError("BAD_BRIEF_PATH", f"task {tid}: unsafe brief_path")
     contract = raw.get("output_contract")
     if contract is not None:
         _check_keys(contract, _CONTRACT_KEYS, f"task.{tid}.output_contract")
         _redact_json_strings(contract, f"task.{tid}.output_contract")
-        if "min_bytes" in contract:
-            mb = contract["min_bytes"]
-            if isinstance(mb, bool) or not isinstance(mb, int) or mb < 0:
-                raise TeamError("BAD_CONTRACT", f"task {tid}: min_bytes must be non-negative int")
+        if "min_bytes" in contract and (not _is_int(contract["min_bytes"]) or contract["min_bytes"] < 0):
+            raise TeamError("BAD_CONTRACT", f"task {tid}: min_bytes must be non-negative int")
         ef_list = contract.get("expected_files")
         if ef_list is not None:
             if not isinstance(ef_list, list):
                 raise TeamError("BAD_CONTRACT", f"task {tid}: expected_files must be a list")
             for ef in ef_list:
-                if (
-                    not isinstance(ef, str)
-                    or not _io.is_safe_rel_path(ef)
-                    or any(_io.is_sensitive_filename(seg) for seg in ef.split("/"))
-                ):
+                if not isinstance(ef, str) or not _io.is_safe_rel_path(ef) or _has_sensitive_segment(ef):
                     raise TeamError("BAD_CONTRACT", f"task {tid}: unsafe expected_files entry")
     max_lines = raw.get("max_diff_lines")
-    if max_lines is not None and (isinstance(max_lines, bool) or not isinstance(max_lines, int) or max_lines < 1):
+    if max_lines is not None and (not _is_int(max_lines) or max_lines < 1):
         raise TeamError("BAD_SCHEMA", f"task {tid}: max_diff_lines must be positive int")
     summary = _check_clean_str(str(raw.get("summary") or f"Task {tid}"), "summary", max_len=200)
     return {
-        "schema": TEAM_SCHEMA,
-        "task_id": tid,
-        "submitter": submitter,
-        "repo": repo_id,
-        "base_ref": base_ref,
-        "branch_prefix": b_pref,
-        "write_scope": canon_scopes,
-        "depends_on": clean_deps,
-        "tier": tier,
-        "priority": max(1, min(100, int(raw.get("priority", 50)))),
-        "size": size,
-        "budget_pct": budget_bp / 100.0,
-        "prefer": prefer,
-        "output_contract": contract,
-        "max_diff_lines": max_lines,
-        "brief_path": brief_path,
-        "summary": summary,
-        "allow_gitlinks": bool(raw.get("allow_gitlinks", False)),
+        "schema": TEAM_SCHEMA, "task_id": tid, "submitter": submitter, "repo": repo_id,
+        "base_ref": base_ref, "branch_prefix": b_pref, "write_scope": canon_scopes,
+        "depends_on": clean_deps, "tier": tier, "priority": max(1, min(100, pri_raw)),
+        "size": size, "budget_pct": budget_bp / 100.0, "prefer": prefer,
+        "output_contract": contract, "max_diff_lines": max_lines, "brief_path": brief_path,
+        "summary": summary, "allow_gitlinks": bool(raw.get("allow_gitlinks", False)),
         "created_at": now_iso,
     }
 
@@ -1308,21 +1446,13 @@ def cmd_submit(args: argparse.Namespace) -> Dict[str, Any]:
             batch.append(_validate_task_dict(norm_item, submitter, now_iso))
     else:
         raw_single: Dict[str, Any] = {
-            "task_id": args.task_id,
-            "submitter": submitter,
-            "repo": args.repo,
-            "base_ref": args.base_ref,
-            "branch_prefix": args.branch_prefix,
-            "write_scope": list(args.write_scope or []),
-            "depends_on": list(args.depends_on or []),
-            "tier": args.tier,
-            "priority": args.priority,
-            "size": args.size,
+            "task_id": args.task_id, "submitter": submitter, "repo": args.repo,
+            "base_ref": args.base_ref, "branch_prefix": args.branch_prefix,
+            "write_scope": list(args.write_scope or []), "depends_on": list(args.depends_on or []),
+            "tier": args.tier, "priority": args.priority, "size": args.size,
             "budget_pct": args.budget_pct if args.budget_pct is not None else _SIZE_BUDGET_PCT[args.size],
-            "prefer": args.prefer,
-            "summary": args.summary,
-            "brief_path": args.brief_path or "",
-            "max_diff_lines": args.max_diff_lines,
+            "prefer": args.prefer, "summary": args.summary,
+            "brief_path": args.brief_path or "", "max_diff_lines": args.max_diff_lines,
         }
         batch.append(_validate_task_dict(raw_single, submitter, now_iso))
 
@@ -1335,7 +1465,7 @@ def cmd_submit(args: argparse.Namespace) -> Dict[str, Any]:
             if tid in merged:
                 raise TeamError("TASK_EXISTS", f"task {tid} already exists or is duplicated in batch", 3)
             merged[tid] = t
-            updates[f"tasks/{tid}.json"] = _encode_json(t)
+            updates[f"tasks/{tid}.json"] = _encode_json(t, bucket="tasks", name=tid)
             ids.append(tid)
         for t in batch:
             missing = [d for d in t["depends_on"] if d not in merged]
@@ -1349,68 +1479,95 @@ def cmd_submit(args: argparse.Namespace) -> Dict[str, Any]:
 
 
 def _verdict_matches_claim(ver: Optional[Dict[str, Any]], claim: Optional[Dict[str, Any]]) -> bool:
-    if not ver or not claim:
-        return False
-    return (
-        ver.get("claim_id") == claim.get("claim_id")
+    return bool(
+        ver and claim
+        and ver.get("claim_id") == claim.get("claim_id")
         and int(ver.get("epoch", -1)) == int(claim.get("epoch", -2))
     )
 
 
+def _settle_member_usage(
+    state: Dict[str, Any], mid: str, used_bp: int
+) -> Optional[Tuple[str, bytes]]:
+    member = state["members"].get(mid)
+    if not member or used_bp <= 0 or not member.get("quotas"):
+        return None
+    new_m = dict(member)
+    new_qs = [dict(q) for q in member["quotas"] if isinstance(q, dict)]
+    if not new_qs:
+        return None
+    cur_bp = _to_bp(new_qs[0].get("contributed_pct", 0.0), "contributed_pct", mode="ceil")
+    rem_bp = _to_bp(new_qs[0].get("remaining_pct", 0.0), "remaining_pct", mode="floor")
+    new_qs[0]["contributed_pct"] = min(10000, cur_bp + used_bp) / 100.0
+    new_qs[0]["remaining_pct"] = max(0, rem_bp - used_bp) / 100.0
+    new_m["quotas"] = new_qs
+    return (f"members/{mid}.json", _encode_json(new_m, bucket="members", name=mid))
+
+
 def _evaluate_claim_candidate(
-    state: Dict[str, Any], tid: str, mid: str, now: float, skew_sec: int, lease_sec: int,
-    receipt: Optional[Dict[str, Any]], trusted_submitters: Set[str],
-    *, allow_renewal: bool = True,
-) -> Tuple[Optional[Dict[str, Any]], str]:
+    state: Dict[str, Any], tid: str, mid: str, now: float, floor_bp: int, skew_sec: int,
+    ttl_sec: int, lease_sec: int, receipt: Optional[Dict[str, Any]],
+    pending_rec: Optional[Dict[str, Any]], trusted_submitters: Set[str],
+    *, allow_renewal: bool = True, fixed_claim_id: Optional[str] = None,
+    base_oid: Optional[str] = None,
+) -> Tuple[Optional[Dict[str, Any]], str, Optional[Tuple[str, int]]]:
     task = state["tasks"].get(tid)
     if not task:
-        return (None, "TASK_NOT_FOUND")
+        return (None, "TASK_NOT_FOUND", None)
     if trusted_submitters and task.get("submitter") not in trusted_submitters:
-        return (None, "UNTRUSTED_SUBMITTER")
+        return (None, "UNTRUSTED_SUBMITTER", None)
     member = state["members"].get(mid)
     if not member or not member.get("opt_in") or member.get("status") != "active":
-        return (None, "WITHDRAWN")
+        return (None, "WITHDRAWN", None)
     if bool(member.get("authorized_paid")):
-        return (None, "PAID_NOT_ALLOWED")
-    team = state.get("team") or {}
-    ttl_sec = int(team.get("heartbeat_ttl_sec") or DEFAULT_HEARTBEAT_TTL_SEC)
+        return (None, "PAID_NOT_ALLOWED", None)
     upd_ts = _parse_ts(member.get("updated_at"))
     if upd_ts is None or (now - upd_ts) > ttl_sec:
-        return (None, "STALE_MEMBER")
+        return (None, "STALE_MEMBER", None)
     ok_allow, allow_reason = _member_allowed_for_task(member, task)
     if not ok_allow:
-        return (None, allow_reason)
+        return (None, allow_reason, None)
     for dep in task.get("depends_on") or []:
         if not _is_dep_satisfied(dep, state):
-            return (None, f"DEP_NOT_VERIFIED:{dep}")
+            return (None, f"DEP_NOT_VERIFIED:{dep}", None)
     existing = state["claims"].get(tid)
     existing_ver = state["verdicts"].get(tid)
     cur_ver = existing_ver if _verdict_matches_claim(existing_ver, existing) else None
     if existing and existing.get("state") == "done":
         if not cur_ver or cur_ver.get("verdict") == "PASS":
-            return (None, "ALREADY_COMPLETED")
-    # Check active lease ownership / expiry
+            return (None, "ALREADY_COMPLETED", None)
     next_epoch = 1
-    claim_id = secrets.token_hex(16)
+    claim_id = fixed_claim_id or secrets.token_hex(16)
     is_renewal = False
+    takeover_settle: Optional[Tuple[str, int]] = None
     if existing:
-        next_epoch = int(existing.get("epoch", 0)) + 1
+        next_epoch = int(existing["epoch"]) + 1
         if existing.get("state") == "active":
             exp_ts = _parse_ts(existing.get("expires_at")) or 0.0
+            # Adopt a pending pre-push receipt if push succeeded before crash/timeout.
+            if (
+                pending_rec
+                and pending_rec.get("claim_id") == existing.get("claim_id")
+                and existing.get("member_id") == mid
+                and now <= exp_ts
+            ):
+                return (dict(existing), "adopted", None)
             if (
                 allow_renewal
                 and receipt
                 and receipt.get("claim_id") == existing.get("claim_id")
                 and existing.get("member_id") == mid
+                and now <= exp_ts
             ):
                 is_renewal = True
-                next_epoch = int(existing.get("epoch", 1))
+                next_epoch = int(existing["epoch"])
                 claim_id = str(existing["claim_id"])
-            elif existing.get("member_id") == mid and not allow_renewal:
-                return (None, "ALREADY_OWNED")
+            elif existing.get("member_id") == mid and now <= (exp_ts + skew_sec) and not allow_renewal:
+                return (None, "ALREADY_OWNED", None)
             elif now <= (exp_ts + skew_sec):
-                return (None, "ALREADY_CLAIMED")
-    # Check write_scope collisions against other active or unverified claims
+                return (None, "ALREADY_CLAIMED", None)
+            else:
+                takeover_settle = (str(existing["member_id"]), int(existing["reserved_bp"]))
     _, my_scopes = _task_repo_and_scopes(task)
     for other_id, other_c in state["claims"].items():
         if other_id == tid:
@@ -1418,7 +1575,7 @@ def _evaluate_claim_candidate(
         o_state = other_c.get("state")
         o_ver_raw = state["verdicts"].get(other_id)
         o_ver = o_ver_raw if _verdict_matches_claim(o_ver_raw, other_c) else None
-        active_or_pending = o_state == "active" or (o_state == "done" and not o_ver)
+        active_or_pending = _claim_blocks_others(other_c, now, skew_sec) or (o_state == "done" and not o_ver)
         if not active_or_pending:
             continue
         o_task = state["tasks"].get(other_id)
@@ -1427,57 +1584,52 @@ def _evaluate_claim_candidate(
         _, o_scopes = _task_repo_and_scopes(o_task)
         hit = _any_scope_collision(my_scopes, o_scopes)
         if hit:
-            return (None, f"SCOPE_COLLISION:{other_id}:{hit}")
-    # Check task caps and quota budget
-    active_cnt, total_cnt = _member_task_counts(state["claims"], mid)
+            return (None, f"SCOPE_COLLISION:{other_id}:{hit}", None)
+    active_cnt, total_cnt = _member_task_counts(state["claims"], mid, now, skew_sec)
     if not is_renewal:
-        if active_cnt >= int(member.get("max_concurrent", DEFAULT_MAX_CONCURRENT)):
-            return (None, "CONCURRENCY_CAP")
-        if total_cnt >= int(member.get("max_tasks", DEFAULT_MAX_TASKS)):
-            return (None, "TASK_CAP")
-    out_bp = _member_outstanding_bp(state["claims"], mid)
+        if active_cnt >= int(member["max_concurrent"]):
+            return (None, "CONCURRENCY_CAP", None)
+        if total_cnt >= int(member["max_tasks"]):
+            return (None, "TASK_CAP", None)
+    out_bp = _member_outstanding_bp(state["claims"], mid, now, skew_sec)
     if is_renewal and existing:
-        out_bp = max(0, out_bp - int(existing.get("reserved_bp", 0)))
-    budget_bp = _to_bp(task.get("budget_pct", DEFAULT_TASK_BUDGET_PCT), "budget_pct", lo=1, hi=10000)
+        out_bp = max(0, out_bp - int(existing["reserved_bp"]))
+    budget_bp = _to_bp(task.get("budget_pct", DEFAULT_TASK_BUDGET_PCT), "budget_pct", lo=1, hi=10000, mode="ceil")
     quotas = member.get("quotas") or []
     if not quotas:
-        return (None, "NO_QUOTA_OFFER")
+        return (None, "NO_QUOTA_OFFER", None)
     task_tier = str(task.get("tier") or "T3").upper()
     max_usable = 0
     saw_tier_ok = False
     for q in quotas:
-        if not isinstance(q, dict):
-            continue
-        if task_tier in ("T1", "T2") and q.get("model_tier") == "lean":
+        if task_tier in ("T1", "T2") and q.get("model_tier") != "flagship":
             continue
         saw_tier_ok = True
-        reset_ts = _parse_ts(q.get("reset_at"))
+        raw_rst = q.get("reset_at")
+        reset_ts = _parse_ts(raw_rst)
         exp_ts = _parse_ts(q.get("expires_at"))
-        if (reset_ts is not None and reset_ts <= now) or exp_ts is None or exp_ts <= now:
+        if (raw_rst is not None and (reset_ts is None or reset_ts <= now)) or exp_ts is None or exp_ts <= now:
             continue
-        _, _, _, u_bp, q_reasons = _compute_quota_bp(q, outstanding_bp=out_bp)
+        try:
+            _, _, _, u_bp, q_reasons = _compute_quota_bp(q, outstanding_bp=out_bp, floor_bp=floor_bp)
+        except TeamError:
+            continue
         if not any(r in ("paid_not_allowed", "at_or_below_reserve") for r in q_reasons):
             max_usable = max(max_usable, u_bp)
     if not saw_tier_ok:
-        return (None, "TIER_MISMATCH")
+        return (None, "TIER_MISMATCH", None)
     if budget_bp > max_usable:
-        return (None, "INSUFFICIENT_QUOTA")
-    b_pref = str(task.get("branch_prefix") or "team/")
-    branch = _check_branch_name(f"{b_pref}{tid}-e{next_epoch}")
-    claim_obj = {
-        "schema": TEAM_SCHEMA,
-        "task_id": tid,
-        "claim_id": claim_id,
-        "epoch": next_epoch,
-        "member_id": mid,
-        "member_epoch": int(member.get("epoch", 1)),
-        "state": "active",
-        "claimed_at": _fmt_iso(now),
-        "expires_at": _fmt_iso(now + lease_sec),
-        "branch": branch,
-        "reserved_bp": budget_bp,
+        return (None, "INSUFFICIENT_QUOTA", None)
+    branch = _check_branch_name(f"{task['branch_prefix']}{tid}-e{next_epoch}")
+    claim_obj: Dict[str, Any] = {
+        "schema": TEAM_SCHEMA, "task_id": tid, "claim_id": claim_id, "epoch": next_epoch,
+        "member_id": mid, "member_epoch": int(member["epoch"]), "state": "active",
+        "claimed_at": _fmt_iso(now), "expires_at": _fmt_iso(now + lease_sec),
+        "branch": branch, "reserved_bp": budget_bp,
     }
-    return (claim_obj, "renewed" if is_renewal else "claimed")
+    if base_oid:
+        claim_obj["base_oid"] = base_oid
+    return (claim_obj, "renewed" if is_renewal else "claimed", takeover_settle)
 
 
 def cmd_claim(args: argparse.Namespace) -> Dict[str, Any]:
@@ -1485,49 +1637,75 @@ def cmd_claim(args: argparse.Namespace) -> Dict[str, Any]:
     pol = _load_policy(git_dir)
     mid = _check_id(args.member or pol.get("member_id"), "member_id")
     ref = str(pol.get("ref") or DEFAULT_REF)
-    if _withdrawn_flag(git_dir).is_file() and mid == pol.get("member_id"):
-        raise TeamError("WITHDRAWN", "local kill switch active; run advertise --opt-in first", 3)
-    now = _now_ts(args.now)
-    lease_sec = max(60, min(MAX_LEASE_SEC, int(args.lease_sec)))
     trusted = set(pol.get("trusted_submitters") or [])
-    if args.next:
-        target_tid: Optional[str] = None
-    else:
-        target_tid = _check_id(args.task_id, "task_id")
+    target_tid: Optional[str] = None if args.next else _check_id(args.task_id, "task_id")
+    base_oid: Optional[str] = None
+    if args.base_oid:
+        if not _HEX_RE.match(args.base_oid):
+            raise TeamError("BAD_OID", "base_oid must be a full hex SHA", 2)
+        base_oid = args.base_oid
+    attempt_tokens: Dict[str, str] = {}
+
+    def _check_not_withdrawn() -> None:
+        if _withdrawn_flag(git_dir).is_file() and mid == pol.get("member_id"):
+            raise TeamError("WITHDRAWN", "local kill switch active; run advertise --opt-in first", 3)
+
+    _check_not_withdrawn()
 
     def _mutate(state: Dict[str, Any]) -> Tuple[Dict[str, Optional[bytes]], Dict[str, Any]]:
-        team = state.get("team") or {}
-        skew_sec = int(team.get("clock_skew_sec", DEFAULT_CLOCK_SKEW_SEC))
-        if target_tid is not None:
-            rec = _read_receipt(git_dir, target_tid)
-            claim_obj, status = _evaluate_claim_candidate(
-                state, target_tid, mid, now, skew_sec, lease_sec, rec, trusted, allow_renewal=True
-            )
-            if claim_obj is None:
-                raise TeamError(status, f"cannot claim {target_tid}: {status}", 3)
-            return ({f"claims/{target_tid}.json": _encode_json(claim_obj)}, {"status": status, "claim": claim_obj})
-        cands = sorted(
-            state["tasks"].values(),
-            key=lambda t: (-int(t.get("priority", 50)), str(t.get("task_id"))),
+        _check_not_withdrawn()
+        now = _now_ts(args.now)
+        floor_bp, def_lease, skew_sec, ttl_sec = _team_policy_params(state)
+        lease_sec = max(60, min(MAX_LEASE_SEC, int(args.lease_sec if args.lease_sec is not None else def_lease)))
+        cand_ids = (
+            [target_tid]
+            if target_tid is not None
+            else [
+                str(t["task_id"])
+                for t in sorted(
+                    state["tasks"].values(),
+                    key=lambda t: (0 if t.get("prefer") == mid else 1, -int(t["priority"]), str(t["task_id"])),
+                )
+            ]
         )
         last_reason = "NO_ELIGIBLE_TASK"
-        for t in cands:
-            tid = str(t["task_id"])
+        for tid in cand_ids:
+            tok = attempt_tokens.setdefault(tid, secrets.token_hex(16))
             rec = _read_receipt(git_dir, tid)
-            claim_obj, status = _evaluate_claim_candidate(
-                state, tid, mid, now, skew_sec, lease_sec, rec, trusted, allow_renewal=False
+            pend = _read_receipt(git_dir, tid, pending=True)
+            claim_obj, status, settle = _evaluate_claim_candidate(
+                state, tid, mid, now, floor_bp, skew_sec, ttl_sec, lease_sec, rec, pend, trusted,
+                allow_renewal=(target_tid is not None), fixed_claim_id=tok, base_oid=base_oid,
             )
-            if claim_obj is not None:
-                return ({f"claims/{tid}.json": _encode_json(claim_obj)}, {"status": status, "claim": claim_obj})
-            last_reason = status
+            if claim_obj is None:
+                last_reason = status
+                if target_tid is not None:
+                    raise TeamError(status, f"cannot claim {tid}: {status}", 3)
+                continue
+            if status == "adopted":
+                return ({}, {"status": "claimed", "claim": claim_obj, "adopted": True})
+            updates: Dict[str, Optional[bytes]] = {
+                f"claims/{tid}.json": _encode_json(claim_obj, bucket="claims", name=tid)
+            }
+            if settle:
+                s_upd = _settle_member_usage(state, settle[0], settle[1])
+                if s_upd:
+                    updates[s_upd[0]] = s_upd[1]
+            return (updates, {"status": status, "claim": claim_obj})
         raise TeamError("NO_ELIGIBLE_TASK", f"no claimable task ({last_reason})", 3)
 
-    def _save_committed_receipt(meta: Dict[str, Any]) -> None:
+    def _pre_push(meta: Dict[str, Any]) -> None:
+        _check_not_withdrawn()
         c = meta["claim"]
-        _write_receipt(git_dir, str(c["task_id"]), c)
+        _write_receipt(git_dir, str(c["task_id"]), c, pending=True)
+
+    def _on_commit(meta: Dict[str, Any]) -> None:
+        c = meta["claim"]
+        _promote_pending_receipt(git_dir, str(c["task_id"]), c)
 
     tip, meta = _transact(
-        git_dir, ref, _mutate, f"swarm-team: claim {target_tid or 'next'}", on_commit=_save_committed_receipt
+        git_dir, ref, _mutate, f"swarm-team: claim {target_tid or 'next'}",
+        pre_push=_pre_push, on_commit=_on_commit,
     )
     return {"ok": True, "tip": tip, **meta}
 
@@ -1538,11 +1716,11 @@ def cmd_release(args: argparse.Namespace) -> Dict[str, Any]:
     mid = _check_id(args.member or pol.get("member_id"), "member_id")
     tid = _check_id(args.task_id, "task_id")
     ref = str(pol.get("ref") or DEFAULT_REF)
-    now_iso = _fmt_iso(_now_ts(args.now))
     rec = _read_receipt(git_dir, tid)
     claim_id = args.claim_id or (rec or {}).get("claim_id")
 
     def _mutate(state: Dict[str, Any]) -> Tuple[Dict[str, Optional[bytes]], Dict[str, Any]]:
+        now_iso = _fmt_iso(_now_ts(args.now))
         claim = state["claims"].get(tid)
         if not claim:
             raise TeamError("NO_ACTIVE_CLAIM", f"no active claim for {tid}", 3)
@@ -1553,7 +1731,8 @@ def cmd_release(args: argparse.Namespace) -> Dict[str, Any]:
         if claim.get("state") != "active":
             raise TeamError("NO_ACTIVE_CLAIM", f"no active claim for {tid}", 3)
         new_c = dict(claim, state="released", released_at=now_iso)
-        return ({f"claims/{tid}.json": _encode_json(new_c)}, {"released": tid, "epoch": new_c["epoch"]})
+        return ({f"claims/{tid}.json": _encode_json(new_c, bucket="claims", name=tid)},
+                {"released": tid, "epoch": new_c["epoch"]})
 
     tip, meta = _transact(git_dir, ref, _mutate, f"swarm-team: release {tid}")
     return {"ok": True, "tip": tip, **meta}
@@ -1561,11 +1740,7 @@ def cmd_release(args: argparse.Namespace) -> Dict[str, Any]:
 
 def _strip_repo_scopes(task: Dict[str, Any]) -> List[str]:
     repo_id, scopes = _task_repo_and_scopes(task)
-    out: List[str] = []
-    for s_repo, s_path in scopes:
-        if s_repo == repo_id:
-            out.append(s_path if s_path else ".")
-    return out
+    return [s_path if s_path else "." for s_repo, s_path in scopes if s_repo == repo_id]
 
 
 def _run_verify_scope_scrubbed(
@@ -1579,30 +1754,47 @@ def _run_verify_scope_scrubbed(
 
 
 def _verify_commit_in_repo(
-    repo_dir: pathlib.Path, task: Dict[str, Any], commit_oid: str, *, allow_gitlinks: bool = False
-) -> Tuple[str, bool, List[str], str]:
-    """Verify ancestor, symlink/gitlink ban, run_verify_scope, and output_contract."""
+    repo_dir: pathlib.Path, task: Dict[str, Any], commit_oid: str,
+    *, pinned_base_oid: Optional[str] = None, allow_gitlinks: bool = False,
+) -> Tuple[str, bool, List[str], int, str, str]:
+    """Verify ancestor, symlink/gitlink ban, run_verify_scope, and output_contract.
+
+    Raises TeamError('VERIFY_ENV_ERROR') on local repo/checkout environment issues so
+    callers never overwrite a valid PASS verdict due to missing local refs/dirs.
+    Returns (verdict, contract_ok, changed_files_capped, total_changed, reason, base_oid).
+    """
+    if not repo_dir.is_dir():
+        raise TeamError("VERIFY_ENV_ERROR", "repo_dir does not exist", 4)
     if not _HEX_RE.match(commit_oid):
-        return ("BLOCK", False, [], "invalid_commit_oid")
-    try:
-        base_ref = _check_oid_or_ref(str(task.get("base_ref") or "HEAD"), "base_ref")
-    except TeamError:
-        return ("BLOCK", False, [], "invalid_base_ref")
-    base_proc = _git(None, ["rev-parse", "--verify", f"{base_ref}^{{commit}}"], work_tree=repo_dir, check=False)
+        return ("BLOCK", False, [], 0, "invalid_commit_oid", "")
+    if pinned_base_oid:
+        if not _HEX_RE.match(pinned_base_oid):
+            return ("BLOCK", False, [], 0, "invalid_base_oid", "")
+        base_spec = pinned_base_oid
+    else:
+        try:
+            base_spec = _check_oid_or_ref(str(task.get("base_ref") or ""), "base_ref")
+        except TeamError:
+            return ("BLOCK", False, [], 0, "ambiguous_base_ref", "")
+    base_proc = _git(None, ["rev-parse", "--verify", f"{base_spec}^{{commit}}"], work_tree=repo_dir, check=False)
     if base_proc.returncode != 0:
-        return ("BLOCK", False, [], "base_ref_not_found")
+        raise TeamError("VERIFY_ENV_ERROR", "base_ref not found in verifier repo", 4)
     base_oid = base_proc.stdout.decode("ascii").strip()
+    c_proc = _git(None, ["rev-parse", "--verify", f"{commit_oid}^{{commit}}"], work_tree=repo_dir, check=False)
+    if c_proc.returncode != 0:
+        raise TeamError("VERIFY_ENV_ERROR", "commit_oid not found in verifier repo", 4)
     anc_proc = _git(None, ["merge-base", "--is-ancestor", base_oid, commit_oid], work_tree=repo_dir, check=False)
+    if anc_proc.returncode > 1:
+        raise TeamError("VERIFY_ENV_ERROR", "git merge-base error", 4)
     if anc_proc.returncode != 0:
-        return ("BLOCK", False, [], "commit_not_descendant_of_base")
+        return ("BLOCK", False, [], 0, "commit_not_descendant_of_base", base_oid)
     raw_diff = _git(
         None,
-        ["diff", "--raw", "-z", "--no-renames", base_oid, commit_oid, "--"],
-        work_tree=repo_dir,
-        check=False,
+        ["diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none", base_oid, commit_oid, "--"],
+        work_tree=repo_dir, timeout_sec=DEFAULT_VERIFY_TIMEOUT_SEC, check=False,
     )
     if raw_diff.returncode != 0:
-        return ("BLOCK", False, [], "git_diff_failed")
+        raise TeamError("VERIFY_ENV_ERROR", "git diff failed in verifier repo", 4)
     parts = [p for p in raw_diff.stdout.split(b"\x00") if p]
     changed: List[str] = []
     idx = 0
@@ -1611,32 +1803,42 @@ def _verify_commit_in_repo(
         rel = parts[idx + 1].decode("utf-8", errors="replace")
         idx += 2
         if len(meta) >= 5:
-            new_mode = meta[1]
-            if new_mode == "120000":
-                return ("BLOCK", False, [rel], "symlink_rejected")
-            if new_mode == "160000" and not allow_gitlinks:
-                return ("BLOCK", False, [rel], "gitlink_rejected")
-        if any(_io.is_sensitive_filename(seg) for seg in rel.replace("\\", "/").split("/") if seg):
-            return ("BLOCK", False, [rel], "sensitive_path_rejected")
+            if meta[1] == "120000":
+                return ("BLOCK", False, [_sanitize_text(rel)], 1, "symlink_rejected", base_oid)
+            if meta[1] == "160000" and not allow_gitlinks:
+                return ("BLOCK", False, [_sanitize_text(rel)], 1, "gitlink_rejected", base_oid)
+        if _has_sensitive_segment(rel):
+            return ("BLOCK", False, [_sanitize_text(rel)], 1, "sensitive_path_rejected", base_oid)
         changed.append(rel)
+    if base_oid == commit_oid or (not changed and bool(task.get("write_scope"))):
+        return ("BLOCK", False, [], 0, "empty_diff", base_oid)
+    created_wt = False
     with tempfile.TemporaryDirectory(prefix="swarm-team-wt-") as wt_tmp:
         wt_path = pathlib.Path(wt_tmp) / "wt"
         try:
             add_p = _git(
-                None,
-                ["worktree", "add", "--detach", "--", str(wt_path), commit_oid],
-                work_tree=repo_dir,
-                check=False,
+                None, ["worktree", "add", "--detach", "--", str(wt_path), commit_oid],
+                work_tree=repo_dir, timeout_sec=DEFAULT_VERIFY_TIMEOUT_SEC, check=False,
             )
             if add_p.returncode != 0:
-                return ("BLOCK", False, sorted(changed), "worktree_add_failed")
+                raise TeamError("VERIFY_ENV_ERROR", "worktree checkout failed", 4)
+            created_wt = True
             stripped = _strip_repo_scopes(task)
-            eff_scopes = list(changed) if stripped == ["."] else stripped
+            if "." in stripped:
+                explicit = [s for s in stripped if s != "."]
+                forbid_norm = [_io.norm_rel_posix(x).rstrip("/") for x in _ops._FORBIDDEN_DEFAULT_PREFIXES]
+                non_forbid = [
+                    p for p in changed
+                    if not any(
+                        _io.norm_rel_posix(p) == pref or _io.norm_rel_posix(p).startswith(pref + "/")
+                        for pref in forbid_norm
+                    )
+                ]
+                eff_scopes = explicit + non_forbid
+            else:
+                eff_scopes = stripped
             vs = _run_verify_scope_scrubbed(
-                str(wt_path),
-                eff_scopes,
-                base_ref=base_oid,
-                max_diff_lines=task.get("max_diff_lines"),
+                str(wt_path), eff_scopes, base_ref=base_oid, max_diff_lines=task.get("max_diff_lines")
             )
             verdict = str(vs.get("verdict") or "BLOCK")
             reason = "ok" if verdict == "PASS" else str(vs.get("reason") or verdict.lower())
@@ -1648,10 +1850,17 @@ def _verify_commit_in_repo(
                     reason = c_reason
                     if verdict == "PASS":
                         verdict = "BLOCK"
-            return (verdict, contract_ok, sorted(changed), reason)
+            safe_changed = [_sanitize_text(p) for p in sorted(changed)[:MAX_CHANGED_FILES]]
+            return (verdict, contract_ok, safe_changed, len(changed), _sanitize_text(reason, 160), base_oid)
         finally:
-            _git(None, ["worktree", "remove", "--force", "--", str(wt_path)], work_tree=repo_dir, check=False)
-            _git(None, ["worktree", "prune"], work_tree=repo_dir, check=False)
+            if created_wt:
+                try:
+                    _git(
+                        None, ["worktree", "remove", "--force", "--force", "--", str(wt_path)],
+                        work_tree=repo_dir, timeout_sec=15.0, check=False,
+                    )
+                except TeamError:
+                    pass
 
 
 def cmd_complete(args: argparse.Namespace) -> Dict[str, Any]:
@@ -1660,7 +1869,6 @@ def cmd_complete(args: argparse.Namespace) -> Dict[str, Any]:
     mid = _check_id(args.member or pol.get("member_id"), "member_id")
     tid = _check_id(args.task_id, "task_id")
     ref = str(pol.get("ref") or DEFAULT_REF)
-    now_iso = _fmt_iso(_now_ts(args.now))
     rec = _read_receipt(git_dir, tid)
     claim_id = args.claim_id or (rec or {}).get("claim_id")
     if not claim_id or not _TOKEN_RE.match(str(claim_id)):
@@ -1671,15 +1879,31 @@ def cmd_complete(args: argparse.Namespace) -> Dict[str, Any]:
     commit_oid = _check_clean_str(args.commit, "commit", 64)
     if not _HEX_RE.match(commit_oid):
         raise TeamError("BAD_OID", "commit must be a full hex SHA", 2)
-    used_bp = _to_bp(args.used_pct, "used_pct")
+    explicit_used_bp = _to_bp(args.used_pct, "used_pct", mode="ceil") if args.used_pct is not None else None
     summary = _check_clean_str(args.summary or f"Completed {tid}", "summary", max_len=240)
     status = args.status
 
+    # Pre-run optional local verification outside team.lock so slow checkouts never starve withdraw.
+    local_check: Optional[Tuple[str, bool, List[str], int, str, str]] = None
+    if args.repo_dir:
+        tip_pre = _local_tip(git_dir, ref)
+        st_pre = _load_state(git_dir, tip_pre)
+        t_pre = st_pre["tasks"].get(tid)
+        c_pre = st_pre["claims"].get(tid)
+        if t_pre and c_pre:
+            local_check = _verify_commit_in_repo(
+                pathlib.Path(args.repo_dir).expanduser().resolve(), t_pre, commit_oid,
+                pinned_base_oid=c_pre.get("base_oid"), allow_gitlinks=bool(t_pre.get("allow_gitlinks", False)),
+            )
+
     def _mutate(state: Dict[str, Any]) -> Tuple[Dict[str, Optional[bytes]], Dict[str, Any]]:
+        now = _now_ts(args.now)
+        now_iso = _fmt_iso(now)
         claim = state["claims"].get(tid)
         task = state["tasks"].get(tid)
         if not task or not claim:
             raise TeamError("TASK_OR_CLAIM_MISSING", f"missing task or claim for {tid}", 3)
+        used_bp = explicit_used_bp if explicit_used_bp is not None else int(claim["reserved_bp"])
         prev_res = state["results"].get(tid)
         if (
             prev_res
@@ -1687,67 +1911,50 @@ def cmd_complete(args: argparse.Namespace) -> Dict[str, Any]:
             and int(prev_res.get("epoch", -1)) == int(epoch)
             and prev_res.get("commit_oid") == commit_oid
             and prev_res.get("member_id") == mid
+            and prev_res.get("status") == status
+            and prev_res.get("used_pct") == (used_bp / 100.0)
             and claim.get("claim_id") == claim_id
         ):
             return ({}, {"result": prev_res, "idempotent": True})
+        exp_ts = _parse_ts(claim.get("expires_at")) or 0.0
         if (
             claim.get("state") != "active"
             or claim.get("member_id") != mid
             or claim.get("claim_id") != claim_id
-            or int(claim.get("epoch", -1)) != int(epoch)
+            or int(claim["epoch"]) != int(epoch)
+            or now > exp_ts
         ):
-            raise TeamError("LEASE_LOST", f"fencing mismatch for {tid} (epoch/claim_id/state)", 3)
-        scope_verdict = "UNVERIFIED"
-        contract_ok = False
-        changed_files: List[str] = []
+            raise TeamError("LEASE_LOST", f"fencing or expiry mismatch for {tid}", 3)
+        scope_verdict, contract_ok, changed_files, total_ch = ("UNVERIFIED", False, [], 0)
+        pinned_base = claim.get("base_oid") or ""
         if args.repo_dir:
-            s_v, c_ok, ch_files, reason = _verify_commit_in_repo(
-                pathlib.Path(args.repo_dir).expanduser().resolve(),
-                task,
-                commit_oid,
-                allow_gitlinks=bool(task.get("allow_gitlinks", False)),
+            chk = local_check or _verify_commit_in_repo(
+                pathlib.Path(args.repo_dir).expanduser().resolve(), task, commit_oid,
+                pinned_base_oid=claim.get("base_oid"), allow_gitlinks=bool(task.get("allow_gitlinks", False)),
             )
-            scope_verdict = s_v
-            contract_ok = c_ok
-            changed_files = [_io.cjk_boundary_redact(p)[:200] for p in ch_files]
-            if status == "completed" and s_v == "BLOCK":
+            scope_verdict, contract_ok, changed_files, total_ch, reason, pinned_base = chk
+            if status == "completed" and scope_verdict == "BLOCK":
                 raise TeamError("VERIFY_BLOCKED", f"local completion check blocked: {reason}", 3)
         if status == "completed":
             new_claim = dict(claim, state="done", completed_at=now_iso, used_pct=used_bp / 100.0)
         else:
-            # Release claim on failed/blocked so the task can be retried and stops locking scope.
             new_claim = dict(claim, state="released", released_at=now_iso, used_pct=used_bp / 100.0)
-        res_obj = {
-            "schema": TEAM_SCHEMA,
-            "task_id": tid,
-            "claim_id": claim_id,
-            "epoch": int(epoch),
-            "member_id": mid,
-            "branch": str(claim["branch"]),
-            "commit_oid": commit_oid,
-            "status": status,
-            "completed_at": now_iso,
-            "used_pct": used_bp / 100.0,
-            "scope_verdict": scope_verdict,
-            "contract_ok": contract_ok,
-            "changed_files": changed_files,
-            "summary": summary,
+        res_obj: Dict[str, Any] = {
+            "schema": TEAM_SCHEMA, "task_id": tid, "claim_id": claim_id, "epoch": int(epoch),
+            "member_id": mid, "branch": str(claim["branch"]), "commit_oid": commit_oid,
+            "status": status, "completed_at": now_iso, "used_pct": used_bp / 100.0,
+            "scope_verdict": scope_verdict, "contract_ok": contract_ok,
+            "changed_files": changed_files, "changed_files_total": total_ch, "summary": summary,
         }
+        if pinned_base:
+            res_obj["base_oid"] = pinned_base
         updates: Dict[str, Optional[bytes]] = {
-            f"claims/{tid}.json": _encode_json(new_claim),
-            f"results/{tid}.json": _encode_json(res_obj),
+            f"claims/{tid}.json": _encode_json(new_claim, bucket="claims", name=tid),
+            f"results/{tid}.json": _encode_json(res_obj, bucket="results", name=tid),
         }
-        member = state["members"].get(mid)
-        if member and used_bp > 0 and member.get("quotas"):
-            new_m = dict(member)
-            new_qs = [dict(q) for q in member["quotas"] if isinstance(q, dict)]
-            if new_qs:
-                cur_bp = _to_bp(new_qs[0].get("contributed_pct", 0.0), "contributed_pct")
-                rem_bp = _to_bp(new_qs[0].get("remaining_pct", 0.0), "remaining_pct")
-                new_qs[0]["contributed_pct"] = min(10000, cur_bp + used_bp) / 100.0
-                new_qs[0]["remaining_pct"] = max(0, rem_bp - used_bp) / 100.0
-                new_m["quotas"] = new_qs
-                updates[f"members/{mid}.json"] = _encode_json(new_m)
+        s_upd = _settle_member_usage(state, mid, used_bp)
+        if s_upd:
+            updates[s_upd[0]] = s_upd[1]
         return (updates, {"result": res_obj})
 
     tip, meta = _transact(git_dir, ref, _mutate, f"swarm-team: complete {tid}")
@@ -1761,44 +1968,70 @@ def cmd_verify(args: argparse.Namespace) -> Dict[str, Any]:
     tid = _check_id(args.task_id, "task_id")
     ref = str(pol.get("ref") or DEFAULT_REF)
     repo_dir = pathlib.Path(args.repo_dir).expanduser().resolve()
-    now_iso = _fmt_iso(_now_ts(args.now))
+
+    # Fetch and run verification ONCE outside the CAS write lock to prevent lock starvation.
+    with _io.file_lock(str(_local_dir(git_dir) / "team.lock"), timeout_sec=10.0):
+        pre_tip = _fetch_tip(git_dir, ref)
+    pre_state = _load_state(git_dir, pre_tip)
+    task = pre_state["tasks"].get(tid)
+    res = pre_state["results"].get(tid)
+    claim = pre_state["claims"].get(tid)
+    if not task or not res or not claim:
+        raise TeamError("MISSING_RESULT", f"missing task, claim, or result for {tid}", 3)
+    if res.get("claim_id") != claim.get("claim_id") or int(res["epoch"]) != int(claim["epoch"]):
+        raise TeamError("FENCED", "result does not match current claim epoch", 3)
+    if verifier == claim.get("member_id"):
+        raise TeamError("SELF_VERIFY_FORBIDDEN", "claimant cannot verify their own result", 3)
+    prev_v = pre_state["verdicts"].get(tid)
+    if (
+        prev_v and prev_v.get("verdict") == "PASS"
+        and prev_v.get("claim_id") == res.get("claim_id")
+        and int(prev_v["epoch"]) == int(res["epoch"])
+        and prev_v.get("commit_oid") == res.get("commit_oid")
+    ):
+        return {"ok": True, "tip": pre_tip, "verdict": prev_v, "idempotent": True}
+    if res.get("status") != "completed":
+        verdict, contract_ok, safe_changed, total_ch, safe_reason, base_oid = (
+            "BLOCK", False, [], 0, "result_not_completed", ""
+        )
+    else:
+        verdict, contract_ok, safe_changed, total_ch, safe_reason, base_oid = _verify_commit_in_repo(
+            repo_dir, task, str(res["commit_oid"]),
+            pinned_base_oid=claim.get("base_oid") or res.get("base_oid"),
+            allow_gitlinks=bool(task.get("allow_gitlinks", False)),
+        )
+    target_cid, target_ep, target_oid = str(res["claim_id"]), int(res["epoch"]), str(res["commit_oid"])
 
     def _mutate(state: Dict[str, Any]) -> Tuple[Dict[str, Optional[bytes]], Dict[str, Any]]:
-        task = state["tasks"].get(tid)
-        res = state["results"].get(tid)
-        claim = state["claims"].get(tid)
-        if not task or not res or not claim:
-            raise TeamError("MISSING_RESULT", f"missing task, claim, or result for {tid}", 3)
+        now_iso = _fmt_iso(_now_ts(args.now))
+        cur_r = state["results"].get(tid)
+        cur_c = state["claims"].get(tid)
         if (
-            res.get("claim_id") != claim.get("claim_id")
-            or int(res.get("epoch", -1)) != int(claim.get("epoch", -2))
+            not cur_r or not cur_c
+            or cur_r.get("claim_id") != target_cid
+            or int(cur_r["epoch"]) != target_ep
+            or cur_r.get("commit_oid") != target_oid
+            or cur_c.get("claim_id") != target_cid
         ):
-            raise TeamError("FENCED", "result does not match current claim epoch", 3)
-        if res.get("status") != "completed":
-            verdict, contract_ok, changed_files, reason = ("BLOCK", False, [], "result_not_completed")
-        else:
-            verdict, contract_ok, changed_files, reason = _verify_commit_in_repo(
-                repo_dir,
-                task,
-                str(res.get("commit_oid") or ""),
-                allow_gitlinks=bool(task.get("allow_gitlinks", False)),
-            )
-        safe_reason = _io.cjk_boundary_redact(str(reason))[:160]
-        safe_changed = [_io.cjk_boundary_redact(str(p))[:200] for p in changed_files]
-        ver_obj = {
-            "schema": TEAM_SCHEMA,
-            "task_id": tid,
-            "claim_id": str(res["claim_id"]),
-            "epoch": int(res["epoch"]),
-            "commit_oid": str(res["commit_oid"]),
-            "verifier": verifier,
-            "verdict": verdict,
-            "contract_ok": contract_ok,
-            "changed_files": safe_changed,
-            "verified_at": now_iso,
-            "reason": safe_reason,
+            raise TeamError("FENCED", "result changed during verification; rerun verify", 3)
+        cur_v = state["verdicts"].get(tid)
+        if (
+            cur_v and cur_v.get("verdict") == "PASS"
+            and cur_v.get("claim_id") == target_cid
+            and int(cur_v["epoch"]) == target_ep
+            and cur_v.get("commit_oid") == target_oid
+        ):
+            return ({}, {"verdict": cur_v, "idempotent": True})
+        ver_obj: Dict[str, Any] = {
+            "schema": TEAM_SCHEMA, "task_id": tid, "claim_id": target_cid, "epoch": target_ep,
+            "commit_oid": target_oid, "verifier": verifier, "verdict": verdict,
+            "contract_ok": contract_ok, "changed_files": safe_changed,
+            "changed_files_total": total_ch, "verified_at": now_iso, "reason": safe_reason,
         }
-        return ({f"verdicts/{tid}.json": _encode_json(ver_obj)}, {"verdict": ver_obj})
+        if base_oid:
+            ver_obj["base_oid"] = base_oid
+        return ({f"verdicts/{tid}.json": _encode_json(ver_obj, bucket="verdicts", name=tid)},
+                {"verdict": ver_obj})
 
     tip, meta = _transact(git_dir, ref, _mutate, f"swarm-team: verify {tid}")
     return {"ok": meta["verdict"]["verdict"] == "PASS", "tip": tip, **meta}
@@ -1808,37 +2041,36 @@ def cmd_status(args: argparse.Namespace) -> Dict[str, Any]:
     git_dir = _resolve_git_dir(_resolve_repo_arg(args.team_repo))
     pol = _load_policy(git_dir)
     ref = str(pol.get("ref") or DEFAULT_REF)
-    tip = _fetch_tip(git_dir, ref) if args.sync else _local_tip(git_dir, ref)
+    cache_stale = False
+    if args.sync:
+        with _io.file_lock(str(_local_dir(git_dir) / "team.lock"), timeout_sec=10.0):
+            tip = _fetch_tip(git_dir, ref)
+    else:
+        tip = _local_tip(git_dir, ref)
+        if args.now is None:
+            cache_stale = _is_sync_cache_stale(git_dir, ref, tip)
     state = _load_state(git_dir, tip)
     qstat = _build_quota_status(
         str(args.team_repo or os.environ.get(TEAM_REPO_ENV, "")),
-        sync=False,
-        now_iso=args.now,
-        preloaded_state=state,
+        sync=False, now_iso=args.now, preloaded_state=state, cache_stale_override=cache_stale,
     )
     return {
-        "ok": True,
-        "schema_version": "swarm-it.team-status.v1",
-        "tip": tip,
-        "team": state["team"],
-        "local_withdrawn": _withdrawn_flag(git_dir).is_file(),
+        "ok": True, "schema_version": "swarm-it.team-status.v1", "tip": tip,
+        "team": state["team"], "local_withdrawn": _withdrawn_flag(git_dir).is_file(),
         "members": qstat["machines"],
-        "tasks": sorted(state["tasks"].values(), key=lambda t: str(t.get("task_id"))),
-        "claims": sorted(state["claims"].values(), key=lambda c: str(c.get("task_id"))),
-        "results": sorted(state["results"].values(), key=lambda r: str(r.get("task_id"))),
-        "verdicts": sorted(state["verdicts"].values(), key=lambda v: str(v.get("task_id"))),
+        "tasks": sorted(state["tasks"].values(), key=lambda t: str(t["task_id"])),
+        "claims": sorted(state["claims"].values(), key=lambda c: str(c["task_id"])),
+        "results": sorted(state["results"].values(), key=lambda r: str(r["task_id"])),
+        "verdicts": sorted(state["verdicts"].values(), key=lambda v: str(v["task_id"])),
         "ignored_entries": state["ignored"],
     }
 
 
 def _render_status_md(data: Dict[str, Any]) -> str:
     lines = [
-        "# Swarm-It Team Status",
-        "",
-        f"- Tip: `{data.get('tip') or 'empty'}` | Local withdrawn: **`{data['local_withdrawn']}`**",
-        "",
-        "## Members",
-        "| Member | Online | Blocked | Reason | Shared Rem | Repos |",
+        "# Swarm-It Team Status", "",
+        f"- Tip: `{data.get('tip') or 'empty'}` | Local withdrawn: **`{data['local_withdrawn']}`**", "",
+        "## Members", "| Member | Online | Blocked | Reason | Shared Rem | Repos |",
         "| :--- | :---: | :---: | :--- | ---: | :--- |",
     ]
     for m in data["members"]:
@@ -1856,116 +2088,82 @@ def _render_status_md(data: Dict[str, Any]) -> str:
         c = claims.get(tid)
         v = verdicts.get(tid)
         st = f"{c['state']}({c['member_id']},e{c['epoch']})" if c else "open"
-        vt = v["verdict"] if v else "-"
-        lines.append(f"- `{tid}` [{t['repo']}] tier=`{t['tier']}` state=`{st}` verdict=`{vt}`")
+        lines.append(f"- `{tid}` [{t['repo']}] tier=`{t['tier']}` state=`{st}` verdict=`{v['verdict'] if v else '-'}`")
     return "\n".join(lines) + "\n"
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="swarm_it_team.py", description="Git-based opt-in team federation for swarm-it.")
     sub = p.add_subparsers(dest="cmd", required=True)
-
-    p_init = sub.add_parser("init", help="Initialize or join a Git team coordination repo.")
-    p_init.add_argument("--team-repo", required=True)
-    p_init.add_argument("--member", required=True)
-    p_init.add_argument("--team-id", default="default-team")
-    p_init.add_argument("--ref", default="main")
-    p_init.add_argument("--remote", default=None)
-    p_init.add_argument("--repo-map", action="append", default=[])
-    p_init.add_argument("--trusted-submitter", action="append", default=[])
-
-    p_adv = sub.add_parser("advertise", help="Opt in and publish expiring shared quota offer.")
-    p_adv.add_argument("--team-repo", default=None)
-    p_adv.add_argument("--member", default=None)
-    p_adv.add_argument("--opt-in", action="store_true")
-    p_adv.add_argument("--authorized-paid", action="store_true")
-    p_adv.add_argument("--provider", default="codex")
-    p_adv.add_argument("--model-tier", default="flagship", choices=sorted(_MODEL_TIERS))
-    p_adv.add_argument("--remaining-pct", type=float, required=True)
-    p_adv.add_argument("--reserve-pct", type=float, default=RESERVE_FLOOR_PCT)
-    p_adv.add_argument("--max-contribution-pct", type=float, required=True)
-    p_adv.add_argument("--contributed-pct", type=float, default=None)
-    p_adv.add_argument("--max-tasks", type=int, default=DEFAULT_MAX_TASKS)
-    p_adv.add_argument("--max-concurrent", type=int, default=DEFAULT_MAX_CONCURRENT)
-    p_adv.add_argument("--allowed-repo", action="append", required=True)
-    p_adv.add_argument("--allowed-branch-prefix", action="append", required=True)
-    p_adv.add_argument("--reset-at", default=None)
-    p_adv.add_argument("--ttl-min", type=int, default=360)
-    p_adv.add_argument("--now", default=None)
-
-    p_wd = sub.add_parser("withdraw", help="Immediately revoke shared availability.")
-    p_wd.add_argument("--team-repo", default=None)
-    p_wd.add_argument("--member", default=None)
-    p_wd.add_argument("--in-flight", choices=("keep", "release"), default="keep")
-    p_wd.add_argument("--now", default=None)
-
-    p_q = sub.add_parser("quota", help="SWARM_IT_REMOTE_CLI quota adapter.")
-    p_q.add_argument("action", choices=("status",))
-    p_q.add_argument("--team-repo", default=None)
-    p_q.add_argument("--sync", action="store_true")
-    p_q.add_argument("--now", default=None)
-
-    p_sub = sub.add_parser("submit", help="Submit immutable task(s) with DAG and scope checks.")
-    p_sub.add_argument("--team-repo", default=None)
-    p_sub.add_argument("--submitter", default=None)
-    p_sub.add_argument("--tasks", default=None)
-    p_sub.add_argument("--task-id", default=None)
-    p_sub.add_argument("--repo", default=None)
-    p_sub.add_argument("--base-ref", default="HEAD")
-    p_sub.add_argument("--branch-prefix", default="team/")
-    p_sub.add_argument("--write-scope", action="append", default=[])
-    p_sub.add_argument("--depends-on", action="append", default=[])
-    p_sub.add_argument("--tier", default="T3")
-    p_sub.add_argument("--priority", type=int, default=50)
-    p_sub.add_argument("--size", default="M", choices=("S", "M", "L"))
-    p_sub.add_argument("--budget-pct", type=float, default=None)
-    p_sub.add_argument("--prefer", default=None)
-    p_sub.add_argument("--brief-path", default=None)
-    p_sub.add_argument("--max-diff-lines", type=int, default=None)
-    p_sub.add_argument("--summary", default=None)
-    p_sub.add_argument("--now", default=None)
-
+    req, flg, app = {"required": True}, {"action": "store_true"}, {"action": "append"}
+    specs: Tuple[Tuple[str, str, Tuple[Tuple[str, Dict[str, Any]], ...]], ...] = (
+        ("init", "Initialize or join a Git team coordination repo.", (
+            ("--team-repo", req), ("--member", req), ("--team-id", {"default": "default-team"}),
+            ("--ref", {"default": "main"}), ("--remote", {"default": None}),
+            ("--repo-map", app), ("--trusted-submitter", app),
+        )),
+        ("advertise", "Opt in and publish expiring shared quota offer.", (
+            ("--team-repo", {}), ("--member", {}), ("--opt-in", flg), ("--authorized-paid", flg),
+            ("--provider", {"default": "codex"}),
+            ("--model-tier", {"default": "flagship", "choices": sorted(_MODEL_TIERS)}),
+            ("--remaining-pct", {"type": float, "required": True}),
+            ("--reserve-pct", {"type": float, "default": RESERVE_FLOOR_PCT}),
+            ("--max-contribution-pct", {"type": float, "required": True}),
+            ("--contributed-pct", {"type": float, "default": None}),
+            ("--max-tasks", {"type": int, "default": DEFAULT_MAX_TASKS}),
+            ("--max-concurrent", {"type": int, "default": DEFAULT_MAX_CONCURRENT}),
+            ("--allowed-repo", {**app, "required": True}),
+            ("--allowed-branch-prefix", {**app, "required": True}),
+            ("--reset-at", {}), ("--ttl-min", {"type": int, "default": 360}), ("--now", {}),
+        )),
+        ("withdraw", "Immediately revoke shared availability.", (
+            ("--team-repo", {}), ("--member", {}),
+            ("--in-flight", {"choices": ("keep", "release"), "default": "keep"}), ("--now", {}),
+        )),
+        ("quota", "SWARM_IT_REMOTE_CLI quota adapter.", (
+            ("action", {"choices": ("status",)}), ("--team-repo", {}), ("--sync", flg), ("--now", {}),
+        )),
+        ("submit", "Submit immutable task(s) with DAG and scope checks.", (
+            ("--team-repo", {}), ("--submitter", {}), ("--tasks", {}), ("--task-id", {}),
+            ("--repo", {}), ("--base-ref", {"default": "main"}), ("--branch-prefix", {"default": "team/"}),
+            ("--write-scope", app), ("--depends-on", app), ("--tier", {"default": "T3"}),
+            ("--priority", {"type": int, "default": 50}), ("--size", {"default": "M", "choices": ("S", "M", "L")}),
+            ("--budget-pct", {"type": float}), ("--prefer", {}), ("--brief-path", {}),
+            ("--max-diff-lines", {"type": int}), ("--summary", {}), ("--now", {}),
+        )),
+        ("release", "Release an active claim owned by this member.", (
+            ("--team-repo", {}), ("--member", {}), ("--task-id", req), ("--claim-id", {}), ("--now", {}),
+        )),
+        ("complete", "Submit fenced completion result and settle quota.", (
+            ("--team-repo", {}), ("--member", {}), ("--task-id", req), ("--claim-id", {}),
+            ("--epoch", {"type": int}), ("--commit", req), ("--used-pct", {"type": float, "default": None}),
+            ("--status", {"choices": ("completed", "failed", "blocked"), "default": "completed"}),
+            ("--repo-dir", {}), ("--summary", {}), ("--now", {}),
+        )),
+        ("verify", "Independently verify result commit in detached worktree.", (
+            ("--team-repo", {}), ("--verifier", {}), ("--task-id", req), ("--repo-dir", req), ("--now", {}),
+        )),
+        ("status", "Show team coordination state.", (
+            ("--team-repo", {}), ("--sync", flg),
+            ("--format", {"dest": "fmt", "choices": ("json", "md"), "default": "json"}), ("--now", {}),
+        )),
+    )
+    for name, help_txt, opts in specs:
+        sp = sub.add_parser(name, help=help_txt)
+        for flag, kw in opts:
+            eff = dict(kw)
+            if eff.get("action") == "append" and "default" not in eff:
+                eff["default"] = []
+            sp.add_argument(flag, **eff)
     p_cl = sub.add_parser("claim", help="CAS-claim a task or renew an existing lease.")
     p_cl.add_argument("--team-repo", default=None)
     p_cl.add_argument("--member", default=None)
     grp = p_cl.add_mutually_exclusive_group(required=True)
     grp.add_argument("--task-id", default=None)
     grp.add_argument("--next", action="store_true")
-    p_cl.add_argument("--lease-sec", type=int, default=DEFAULT_LEASE_SEC)
+    p_cl.add_argument("--lease-sec", type=int, default=None)
+    p_cl.add_argument("--base-oid", default=None)
     p_cl.add_argument("--now", default=None)
-
-    p_rel = sub.add_parser("release", help="Release an active claim owned by this member.")
-    p_rel.add_argument("--team-repo", default=None)
-    p_rel.add_argument("--member", default=None)
-    p_rel.add_argument("--task-id", required=True)
-    p_rel.add_argument("--claim-id", default=None)
-    p_rel.add_argument("--now", default=None)
-
-    p_cmp = sub.add_parser("complete", help="Submit fenced completion result and settle quota.")
-    p_cmp.add_argument("--team-repo", default=None)
-    p_cmp.add_argument("--member", default=None)
-    p_cmp.add_argument("--task-id", required=True)
-    p_cmp.add_argument("--claim-id", default=None)
-    p_cmp.add_argument("--epoch", type=int, default=None)
-    p_cmp.add_argument("--commit", required=True)
-    p_cmp.add_argument("--used-pct", type=float, default=0.0)
-    p_cmp.add_argument("--status", choices=("completed", "failed", "blocked"), default="completed")
-    p_cmp.add_argument("--repo-dir", default=None)
-    p_cmp.add_argument("--summary", default=None)
-    p_cmp.add_argument("--now", default=None)
-
-    p_ver = sub.add_parser("verify", help="Independently verify result commit in detached worktree.")
-    p_ver.add_argument("--team-repo", default=None)
-    p_ver.add_argument("--verifier", default=None)
-    p_ver.add_argument("--task-id", required=True)
-    p_ver.add_argument("--repo-dir", required=True)
-    p_ver.add_argument("--now", default=None)
-
-    p_st = sub.add_parser("status", help="Show team coordination state.")
-    p_st.add_argument("--team-repo", default=None)
-    p_st.add_argument("--sync", action="store_true")
-    p_st.add_argument("--format", dest="fmt", choices=("json", "md"), default="json")
-    p_st.add_argument("--now", default=None)
     return p
 
 
@@ -1973,19 +2171,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.cmd == "quota":
-            out = _build_quota_status(args.team_repo, sync=args.sync, now_iso=args.now)
-            print(json.dumps(out, indent=2))
+            print(json.dumps(_build_quota_status(args.team_repo, sync=args.sync, now_iso=args.now), indent=2))
             return 0
         handlers = {
-            "init": cmd_init,
-            "advertise": cmd_advertise,
-            "withdraw": cmd_withdraw,
-            "submit": cmd_submit,
-            "claim": cmd_claim,
-            "release": cmd_release,
-            "complete": cmd_complete,
-            "verify": cmd_verify,
-            "status": cmd_status,
+            "init": cmd_init, "advertise": cmd_advertise, "withdraw": cmd_withdraw,
+            "submit": cmd_submit, "claim": cmd_claim, "release": cmd_release,
+            "complete": cmd_complete, "verify": cmd_verify, "status": cmd_status,
         }
         res = handlers[args.cmd](args)
         if args.cmd == "status" and args.fmt == "md":
@@ -1997,7 +2188,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(json.dumps({"ok": False, "error": exc.code, "message": exc.message}), file=sys.stderr)
         return exc.exit_code
     except (ValueError, TimeoutError, OSError) as exc:
-        msg = _io.cjk_boundary_redact(str(exc)[:240])
+        msg = _sanitize_text(str(exc), 240)
         print(json.dumps({"ok": False, "error": "RUNTIME_ERROR", "message": msg}), file=sys.stderr)
         return 4 if isinstance(exc, (TimeoutError, OSError)) else 2
 

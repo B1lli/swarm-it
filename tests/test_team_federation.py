@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import pathlib
@@ -155,8 +156,10 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         self.clone_a = self.root / "clone-a.git"
         self.clone_b = self.root / "clone-b.git"
         self.clone_c = self.root / "clone-c.git"
-        self.now = "2026-12-26T12:00:00Z"
-        self.future_reset = "2026-12-26T18:00:00Z"
+        now_dt = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+        self.now_dt = now_dt
+        self.now = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.future_reset = (now_dt + dt.timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
         for cl, mid in ((self.clone_a, "dev-a"), (self.clone_b, "dev-b"), (self.clone_c, "dev-c")):
             rc, _, err = _team_cli(
                 "init", "--team-repo", str(cl), "--member", mid,
@@ -317,7 +320,7 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         self.assertEqual(rc_p, 3)
         self.assertIn("branch_prefix_not_allowed", err_p)
         # After lease expiry + 300s skew, Dev C reclaims t-dir at epoch 2
-        later = "2026-12-26T12:07:00Z"
+        later = (self.now_dt + dt.timedelta(minutes=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
         rc_tk, out_tk, err_tk = _team_cli(
             "claim", "--team-repo", str(self.clone_c), "--task-id", "t-dir", "--now", later
         )
@@ -428,10 +431,13 @@ class TestTeamFederationGitE2E(unittest.TestCase):
             _team_cli(
                 "submit", "--team-repo", str(self.clone_a), "--task-id", "sym-task",
                 "--repo", "app-core", "--base-ref", "main", "--write-scope", "app-core:src/",
+                "--now", self.now,
             )[0],
             0,
         )
-        rc, out, _ = _team_cli("claim", "--team-repo", str(self.clone_b), "--task-id", "sym-task")
+        rc, out, _ = _team_cli(
+            "claim", "--team-repo", str(self.clone_b), "--task-id", "sym-task", "--now", self.now
+        )
         self.assertEqual(rc, 0)
         claim = json.loads(out)["claim"]
         _git_run(work, "checkout", "-B", claim["branch"])
@@ -443,7 +449,7 @@ class TestTeamFederationGitE2E(unittest.TestCase):
 
         rc_c, _, err_c = _team_cli(
             "complete", "--team-repo", str(self.clone_b), "--task-id", "sym-task",
-            "--commit", bad_commit, "--repo-dir", str(work),
+            "--commit", bad_commit, "--repo-dir", str(work), "--now", self.now,
         )
         self.assertEqual(rc_c, 3)
         self.assertIn("symlink_rejected", err_c)
@@ -457,12 +463,14 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         ren_commit = _git_run(work, "rev-parse", "HEAD")
         self.assertEqual(
             _team_cli(
-                "complete", "--team-repo", str(self.clone_b), "--task-id", "sym-task", "--commit", ren_commit
+                "complete", "--team-repo", str(self.clone_b), "--task-id", "sym-task",
+                "--commit", ren_commit, "--now", self.now,
             )[0],
             0,
         )
         rc_v, out_v, _ = _team_cli(
-            "verify", "--team-repo", str(self.clone_a), "--task-id", "sym-task", "--repo-dir", str(work)
+            "verify", "--team-repo", str(self.clone_a), "--task-id", "sym-task",
+            "--repo-dir", str(work), "--now", self.now,
         )
         self.assertEqual(rc_v, 3)
         self.assertEqual(json.loads(out_v)["verdict"]["verdict"], "DRIFT")
@@ -661,6 +669,125 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         })}, "c2")
         self.assertTrue(sit._push_cas(gd, c_one, tip0, "refs/heads/main"))
         self.assertFalse(sit._push_cas(gd, c_two, tip0, "refs/heads/main"))
+
+    def test_three_model_cross_audit_hardening(self) -> None:
+        # 1. Ambiguous HEAD / @ / @{-1} base_ref and glob write_scope rejected
+        for bad_ref in ("HEAD", "@", "@{-1}"):
+            with self.assertRaises(sit.TeamError):
+                sit._check_oid_or_ref(bad_ref)
+        with self.assertRaises(sit.TeamError):
+            sit._parse_scope("app-core:src/*.py", "app-core")
+
+        # 2. Provider tier scrubbing for census bridge (gpt-5 + lean -> lean; codex-standard + standard -> standard)
+        self.assertEqual(sit._public_provider_label("gpt-5", "lean"), "team-lean")
+        self.assertEqual(sit._public_provider_label("codex-standard", "standard"), "standard-sonnet")
+        self.assertEqual(si.infer_pool_tier([sit._public_provider_label("gpt-5", "lean")]), "lean")
+        self.assertEqual(si.infer_pool_tier([sit._public_provider_label("codex-standard", "standard")]), "standard")
+
+        # 3. Deep 1500-node DAG passes iteratively without RecursionError
+        deep_tasks = {f"t{i:04d}": {"depends_on": [f"t{i + 1:04d}"] if i < 1499 else []} for i in range(1500)}
+        sit._check_dag_acyclic(deep_tasks)
+
+        # 4. Self-verification forbidden, finalized PASS protected against missing repo_dir, empty diff blocked
+        self.assertEqual(self._adv(self.clone_b, "dev-b", 90, 10, 40)[0], 0)
+        self.assertEqual(self._adv(self.clone_c, "dev-c", 80, 10, 40)[0], 0)
+        work = self.root / "hard-repo"
+        base_sha = _init_work_repo(work, {"README.md": "init\n"})
+        self.assertEqual(
+            _team_cli(
+                "submit", "--team-repo", str(self.clone_a), "--task-id", "hard-1",
+                "--repo", "app-core", "--base-ref", base_sha, "--write-scope", "app-core:src/",
+                "--budget-pct", "5", "--now", self.now,
+            )[0],
+            0,
+        )
+        rc, out, err = _team_cli(
+            "claim", "--team-repo", str(self.clone_b), "--task-id", "hard-1",
+            "--base-oid", base_sha, "--now", self.now,
+        )
+        self.assertEqual(rc, 0, err)
+        c1 = json.loads(out)["claim"]
+        # Empty diff (commit == base) blocked
+        rc_ed, _, err_ed = _team_cli(
+            "complete", "--team-repo", str(self.clone_b), "--task-id", "hard-1",
+            "--commit", base_sha, "--repo-dir", str(work), "--now", self.now,
+        )
+        self.assertEqual(rc_ed, 3)
+        self.assertIn("empty_diff", err_ed)
+        # Valid commit, omit --used-pct -> conservatively settles full 5% reservation
+        good_sha = _commit_files(work, c1["branch"], {"src/ok.py": "x = 1\n"})
+        rc_ok, out_ok, err_ok = _team_cli(
+            "complete", "--team-repo", str(self.clone_b), "--task-id", "hard-1",
+            "--commit", good_sha, "--repo-dir", str(work), "--now", self.now,
+        )
+        self.assertEqual(rc_ok, 0, err_ok)
+        self.assertEqual(json.loads(out_ok)["result"]["used_pct"], 5.0)
+        # Conflicting status retry rejected
+        rc_cf, _, _ = _team_cli(
+            "complete", "--team-repo", str(self.clone_b), "--task-id", "hard-1",
+            "--commit", good_sha, "--status", "failed", "--now", self.now,
+        )
+        self.assertEqual(rc_cf, 3)
+        # Self-verification rejected
+        rc_sv, _, err_sv = _team_cli(
+            "verify", "--team-repo", str(self.clone_b), "--task-id", "hard-1",
+            "--repo-dir", str(work), "--now", self.now,
+        )
+        self.assertEqual(rc_sv, 3)
+        self.assertIn("SELF_VERIFY_FORBIDDEN", err_sv)
+        # Independent verify passes, then missing repo_dir raises VERIFY_ENV_ERROR without wiping PASS
+        rc_vp, out_vp, err_vp = _team_cli(
+            "verify", "--team-repo", str(self.clone_a), "--task-id", "hard-1",
+            "--repo-dir", str(work), "--now", self.now,
+        )
+        self.assertEqual(rc_vp, 0, err_vp)
+        self.assertEqual(json.loads(out_vp)["verdict"]["verdict"], "PASS")
+        rc_v2, out_v2, _ = _team_cli(
+            "verify", "--team-repo", str(self.clone_a), "--task-id", "hard-1",
+            "--repo-dir", str(self.root / "does-not-exist"), "--now", self.now,
+        )
+        self.assertEqual(rc_v2, 0)
+        self.assertTrue(json.loads(out_v2).get("idempotent"))
+
+        # 5. Two-step NO_RESET_FOREVER earlier reset_at bypass blocked while contributed > 0
+        earlier = (self.now_dt + dt.timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rc_eb, _, err_eb = _team_cli(
+            "advertise", "--team-repo", str(self.clone_b), "--opt-in",
+            "--remaining-pct", "85", "--reserve-pct", "10", "--max-contribution-pct", "40",
+            "--allowed-repo", "app-core", "--allowed-branch-prefix", "team/",
+            "--reset-at", earlier, "--now", self.now,
+        )
+        self.assertEqual(rc_eb, 3)
+        self.assertIn("NO_RESET_FOREVER", err_eb)
+
+        # 6. Wildcard scope still blocks .github/workflows/ and .gitmodules ignore=all still blocks gitlink
+        self.assertEqual(
+            _team_cli(
+                "submit", "--team-repo", str(self.clone_a), "--task-id", "wc-task",
+                "--repo", "app-core", "--base-ref", base_sha, "--write-scope", "app-core:*",
+                "--now", self.now,
+            )[0],
+            0,
+        )
+        rc_wc, out_wc, _ = _team_cli(
+            "claim", "--team-repo", str(self.clone_c), "--task-id", "wc-task",
+            "--base-oid", base_sha, "--now", self.now,
+        )
+        self.assertEqual(rc_wc, 0)
+        c_wc = json.loads(out_wc)["claim"]
+        wf_sha = _commit_files(work, c_wc["branch"], {".github/workflows/pwn.yml": "name: x\n"})
+        rc_wf, _, _ = _team_cli(
+            "complete", "--team-repo", str(self.clone_c), "--task-id", "wc-task",
+            "--commit", wf_sha, "--repo-dir", str(work), "--now", self.now,
+        )
+        self.assertEqual(rc_wf, 3)
+
+        # 7. init refuses non-empty non-team project repository
+        proj = self.root / "normal-proj"
+        _init_work_repo(proj, {"app.py": "print(1)\n"})
+        rc_ni, _, err_ni = _team_cli("init", "--team-repo", str(proj), "--member", "dev-z")
+        self.assertEqual(rc_ni, 3)
+        self.assertIn("NOT_A_TEAM_REPO", err_ni)
 
 
 if __name__ == "__main__":

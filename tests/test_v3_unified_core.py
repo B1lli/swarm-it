@@ -599,6 +599,43 @@ class TestP0Regressions(unittest.TestCase):
             self.assertGreaterEqual(v_lines["total_lines_changed"], 50)
             self.assertTrue(v_lines["budget_exceeded"])
 
+    def test_verify_scope_case_insensitive_and_dot_root_precedence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fake_author = "t" + "@" + "example.invalid"
+            env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL=fake_author,
+                       GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL=fake_author)
+            subprocess.run(["git", "init", td], check=True, capture_output=True, env=env)
+            (pathlib.Path(td) / "base.txt").write_text("ok\n", encoding="utf-8")
+            subprocess.run(["git", "-C", td, "add", "."], check=True, capture_output=True, env=env)
+            subprocess.run(["git", "-C", td, "commit", "-m", "init"], check=True, capture_output=True, env=env)
+
+            # Plain repo file passes with '.' and './' root write_scope
+            (pathlib.Path(td) / "src").mkdir()
+            (pathlib.Path(td) / "src" / "ok.py").write_text("v = 1\n", encoding="utf-8")
+            self.assertEqual(ops.run_verify_scope(td, ["."])["verdict"], "PASS")
+            self.assertEqual(ops.run_verify_scope(td, ["./"])["verdict"], "PASS")
+            self.assertEqual(ops.run_verify_scope(td, [""])["verdict"], "DRIFT")
+
+            # Forbidden/sensitive paths block case-insensitively even under '.' or explicit scope
+            bad_cases = [
+                (".GitHub/workflows/pwn.yml", "forbidden_hits"),
+                ("INFRA/prod.tf", "forbidden_hits"),
+                ("Migrations/001.sql", "forbidden_hits"),
+                (".ENV", "sensitive_hits"),
+            ]
+            for rel, key in bad_cases:
+                fp = pathlib.Path(td) / rel
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_text("bad = 1\n", encoding="utf-8")
+                v_dot = ops.run_verify_scope(td, ["."])
+                v_dots = ops.run_verify_scope(td, ["./"])
+                v_exp = ops.run_verify_scope(td, [rel])
+                self.assertEqual(v_dot["verdict"], "BLOCK", rel)
+                self.assertEqual(v_dots["verdict"], "BLOCK", rel)
+                self.assertEqual(v_exp["verdict"], "BLOCK", rel)
+                self.assertIn(rel, v_dot[key])
+                fp.unlink()
+
     def test_p0_7_goal_traversal_gr10_and_cli_strict_json(self) -> None:
         c_trav = {
             "schema_version": "goal_contract.v1",

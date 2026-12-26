@@ -603,7 +603,7 @@ def _shell_arg(val: str) -> str:
 
 def _render_join_command(remote: Optional[str]) -> str:
     return (
-        f"PYTHONDONTWRITEBYTECODE=1 python3 -B swarm_it_team.py join "
+        f"PYTHONDONTWRITEBYTECODE=1 python3 -B <skill_dir>/scripts/swarm_it_team.py join "
         f"--remote {_shell_arg(remote) if remote else '<git-url>'} "
         "--member <member-id> --opt-in --auto-quota "
         "--reserve-pct 20 --max-contribution-pct 40 --allowed-repo <repo-id>"
@@ -662,7 +662,9 @@ def _local_tip(git_dir: pathlib.Path, ref: str) -> Optional[str]:
     return oid if _HEX_RE.match(oid) else None
 
 
-def _fetch_tip(git_dir: pathlib.Path, ref: str, *, timeout_sec: float = DEFAULT_FETCH_TIMEOUT_SEC) -> Optional[str]:
+def _fetch_tip(
+    git_dir: pathlib.Path, ref: str, *, timeout_sec: float = DEFAULT_FETCH_TIMEOUT_SEC, record_sync: bool = True
+) -> Optional[str]:
     """Fetch authoritative ref without '+' (so history rewind/delete fails closed)."""
     full = _validate_ref_full(ref)
     if not _has_origin(git_dir):
@@ -672,7 +674,6 @@ def _fetch_tip(git_dir: pathlib.Path, ref: str, *, timeout_sec: float = DEFAULT_
     if not ls_out.stdout.strip():
         if _local_tip(git_dir, full) is not None:
             raise TeamError("REWIND_OR_FETCH", "remote ref disappeared (possible history wipe)", 4)
-        _record_sync_meta(git_dir, full, None)
         return None
     tref = _tracking_ref(full)
     rem_t = max(0.2, deadline - time.monotonic())
@@ -683,7 +684,8 @@ def _fetch_tip(git_dir: pathlib.Path, ref: str, *, timeout_sec: float = DEFAULT_
     oid = _git(git_dir, ["rev-parse", "--verify", tref], check=True).stdout.decode("utf-8").strip()
     if not _HEX_RE.match(oid):
         raise TeamError("BAD_OID", "invalid fetched tip OID", 4)
-    _record_sync_meta(git_dir, full, oid)
+    if record_sync:
+        _record_sync_meta(git_dir, full, oid)
     return oid
 
 
@@ -933,7 +935,6 @@ def _push_cas(git_dir: pathlib.Path, new_commit: str, expected_parent: Optional[
         proc = _git(git_dir, ["push", "origin", "--", f"{new_commit}:{full}"], timeout_sec=10.0, check=False)
         if proc.returncode == 0:
             _git(git_dir, ["update-ref", _tracking_ref(full), new_commit], check=False)
-            _record_sync_meta(git_dir, full, new_commit)
             return True
         err_txt = _sanitize_text(proc.stderr.decode("utf-8", errors="replace"), 200)
     except TeamError as exc:
@@ -941,7 +942,7 @@ def _push_cas(git_dir: pathlib.Path, new_commit: str, expected_parent: Optional[
             raise
         err_txt = exc.message
     try:
-        remote_tip = _fetch_tip(git_dir, full)
+        remote_tip = _fetch_tip(git_dir, full, record_sync=False)
     except TeamError:
         raise TeamError("GIT_ERROR", f"push uncertain and refetch failed: {err_txt}", 4)
     if remote_tip and _is_ancestor(git_dir, new_commit, remote_tip):
@@ -965,7 +966,7 @@ def _transact(
     lock_p = _local_dir(git_dir) / "team.lock"
     with _io.file_lock(str(lock_p), timeout_sec=15.0):
         for attempt in range(max_tries):
-            tip = _fetch_tip(git_dir, ref)
+            tip = _fetch_tip(git_dir, ref, record_sync=False)
             state = _load_state(git_dir, tip)
             if not allow_corrupt and state["ignored"]:
                 raise TeamError("CORRUPT_COORD_STATE", f"unreadable record blocks mutation: {state['ignored'][0]}", 4)
@@ -1294,8 +1295,15 @@ def cmd_init(args: argparse.Namespace) -> Dict[str, Any]:
             "ref": full_ref, "repo_map": repo_map, "trusted_submitters": trusted,
         }),
     )
-    return {"ok": True, "team_repo": str(rp), "member_id": member_id, "tip": tip,
-            "join_command": _render_join_command(args.remote), **meta}
+    res: Dict[str, Any] = {
+        "ok": True, "team_repo": str(rp), "member_id": member_id, "tip": tip,
+        "join_command": _render_join_command(args.remote), **meta,
+    }
+    if args.remote and str(args.remote).lower().startswith("file://"):
+        res["join_note"] = (
+            "Local file:// remote only works on this machine; use an SSH or HTTPS URL for teammates."
+        )
+    return res
 
 
 def _parse_adv_opts(args: argparse.Namespace, *, default_prefix: Optional[str] = None) -> Dict[str, Any]:
@@ -1935,22 +1943,8 @@ def _verify_commit_in_repo(
             if add_p.returncode != 0:
                 raise TeamError("VERIFY_ENV_ERROR", "worktree checkout failed", 4)
             created_wt = True
-            stripped = _strip_repo_scopes(task)
-            if "." in stripped:
-                explicit = [s for s in stripped if s != "."]
-                forbid_norm = [_io.norm_rel_posix(x).rstrip("/") for x in _ops._FORBIDDEN_DEFAULT_PREFIXES]
-                non_forbid = [
-                    p for p in changed
-                    if not any(
-                        _io.norm_rel_posix(p) == pref or _io.norm_rel_posix(p).startswith(pref + "/")
-                        for pref in forbid_norm
-                    )
-                ]
-                eff_scopes = explicit + non_forbid
-            else:
-                eff_scopes = stripped
             vs = _run_verify_scope_scrubbed(
-                str(wt_path), eff_scopes, base_ref=base_oid, max_diff_lines=task.get("max_diff_lines")
+                str(wt_path), _strip_repo_scopes(task), base_ref=base_oid, max_diff_lines=task.get("max_diff_lines")
             )
             verdict = str(vs.get("verdict") or "BLOCK")
             reason = "ok" if verdict == "PASS" else str(vs.get("reason") or verdict.lower())

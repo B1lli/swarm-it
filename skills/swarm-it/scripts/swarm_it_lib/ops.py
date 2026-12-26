@@ -111,7 +111,12 @@ def render_dry_run_card(plan: Dict[str, Any]) -> str:
 
 def _scope_matches(path: str, allowed_scopes: Sequence[str]) -> bool:
     p = norm_rel_posix(path)
+    if not p or p == ".." or p.startswith(("../", "/")):
+        return False
     for raw in allowed_scopes:
+        rs = str(raw).strip().replace("\\", "/")
+        if rs and not rs.startswith("/") and all(seg == "." for seg in rs.split("/") if seg):
+            return True
         s = norm_rel_posix(raw)
         if not s:
             continue
@@ -191,19 +196,22 @@ def run_verify_scope(
         if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
             total_lines += int(parts[0]) + int(parts[1])
 
-    forbid = [norm_rel_posix(p) for p in (forbidden_prefixes or _FORBIDDEN_DEFAULT_PREFIXES) if norm_rel_posix(p)]
+    forbid = [
+        norm_rel_posix(p).lower()
+        for p in (forbidden_prefixes or _FORBIDDEN_DEFAULT_PREFIXES)
+        if norm_rel_posix(p)
+    ]
     out_of_scope: List[str] = []
     forbidden_hits: List[str] = []
     sensitive_hits: List[str] = []
 
     for fp in changed:
         norm = norm_rel_posix(fp)
-        base = norm.rsplit("/", 1)[-1]
-        if is_sensitive_filename(base):
+        low = norm.lower()
+        if any(is_sensitive_filename(seg) for seg in low.split("/") if seg):
             sensitive_hits.append(norm)
-        if any(norm == pref or norm.startswith(pref + "/") for pref in forbid):
-            if not _scope_matches(norm, write_scope):
-                forbidden_hits.append(norm)
+        if any(low == pref or low.startswith(pref + "/") for pref in forbid):
+            forbidden_hits.append(norm)
         if not write_scope or not _scope_matches(norm, write_scope):
             out_of_scope.append(norm)
 

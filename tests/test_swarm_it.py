@@ -215,6 +215,43 @@ class TestCensus(unittest.TestCase):
         self.assertEqual(len(parsed), 1)
         self.assertEqual(parsed[0]["id"], "remote-node-a-claude-sonnet")
         self.assertTrue(parsed[0]["supports_remote"])
+        self.assertEqual((parsed[0]["initial_concurrency"], parsed[0]["max_concurrency"]), (2, 4))
+
+        payload_conc = {
+            "global_policy": {"stop_dispatch_below_pct": 10},
+            "machines": [
+                {
+                    "id": "m-busy", "online": True,
+                    "metadata": {"max_concurrent": 3, "active_claims": 1},
+                    "quotas": [{"provider": "codex", "remaining_pct": 60, "reset_at": "2026-06-01T22:00:00Z"}],
+                },
+                {
+                    "id": "m-one", "online": True,
+                    "metadata": {"max_concurrent": 1, "active_claims": 0},
+                    "quotas": [{"provider": "claude-sonnet", "remaining_pct": 50, "reset_at": "2026-06-01T22:00:00Z"}],
+                },
+                {
+                    "id": "m-avail", "online": True,
+                    "metadata": {"max_concurrent": 5, "available_slots": 2},
+                    "quotas": [{"provider": "codex", "remaining_pct": 50, "reset_at": "2026-06-01T22:00:00Z"}],
+                },
+                {
+                    "id": "m-full", "online": True,
+                    "metadata": {"max_concurrent": 3, "active_claims": 3},
+                    "quotas": [{"provider": "codex", "remaining_pct": 50, "reset_at": "2026-06-01T22:00:00Z"}],
+                },
+            ],
+        }
+        by_id = {p["id"]: p for p in si.parse_remote_queue_payload(payload_conc)}
+        self.assertEqual((by_id["remote-m-busy-codex"]["initial_concurrency"],
+                          by_id["remote-m-busy-codex"]["max_concurrency"]), (2, 3))
+        self.assertEqual((by_id["remote-m-one-claude-sonnet"]["initial_concurrency"],
+                          by_id["remote-m-one-claude-sonnet"]["max_concurrency"]), (1, 1))
+        self.assertEqual((by_id["remote-m-avail-codex"]["initial_concurrency"],
+                          by_id["remote-m-avail-codex"]["max_concurrency"]), (2, 5))
+        self.assertTrue(by_id["remote-m-full-codex"]["blocked"])
+        norm_full = si._enrich_pool(by_id["remote-m-full-codex"], 1780315200.0, 10.0)
+        self.assertEqual((norm_full["concurrency_advice"]["initial"], norm_full["concurrency_advice"]["max"]), (0, 0))
 
 
 class TestProfileAndPlan(unittest.TestCase):

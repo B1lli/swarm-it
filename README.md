@@ -204,7 +204,13 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" explain --tasks examples/sample_multim
 
 ### Optional: Share Idle Quota Across Machines (`swarm_it_team.py`)
 
-Share spare Codex or Claude quota with zero API keys, zero tokens, and zero extra servers. It uses a plain Git repo of JSON files and defaults to `~/.local/share/swarm-it/team/default.git` (or `$XDG_DATA_HOME/swarm-it/team/default.git`), so you do not need to set `--team-repo` or `SWARM_IT_TEAM_REPO` every time.
+`swarm_it_team.py` is currently a lightweight shared Git coordination ledger with zero API keys, zero tokens, and zero extra servers. It uses a plain Git repo of JSON files (defaulting to `~/.local/share/swarm-it/team/default.git` or `$XDG_DATA_HOME/swarm-it/team/default.git`) to handle `join --auto-quota`, cross-machine `census` quota aggregation, CAS locking against duplicate `claim`s, write-scope and output-contract `verify`, and instant `withdraw`.
+
+Current boundary (no hype):
+
+- Work between `claim` and `complete` currently runs on the teammate's own machine via their local Codex/Claude session or manual execution. `swarm_it_team.py` does not auto-launch remote agents yet.
+- `verify` checks write scope and artifact contracts only; it does not replace unit tests or human code review.
+- A foreground one-shot runner (`swarm_it_team_run.py`) and structured task context packets are currently in development.
 
 Two common setups:
 

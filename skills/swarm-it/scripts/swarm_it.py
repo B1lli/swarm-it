@@ -1407,6 +1407,19 @@ def parse_remote_queue_payload(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
         blocked = bool(dg.get("blocked", False)) or bool(qp.get("dispatch_paused", False)) or global_paused
         block_reason = dg.get("reason") or ("dispatch_paused" if (qp.get("dispatch_paused") or global_paused) else None)
         stop_pct = max(global_stop, float(dg.get("effective_stop_below_pct", global_stop) or global_stop))
+        raw_max = meta.get("max_concurrent", m.get("max_concurrent"))
+        raw_avail = meta.get("available_slots", m.get("available_slots", dg.get("available_slots")))
+        raw_act = meta.get("active_claims", 0)
+        mc = int(raw_max) if isinstance(raw_max, (int, float)) and not isinstance(raw_max, bool) else None
+        av = int(raw_avail) if isinstance(raw_avail, (int, float)) and not isinstance(raw_avail, bool) else None
+        act = int(raw_act) if isinstance(raw_act, (int, float)) and not isinstance(raw_act, bool) else 0
+        eff_av = max(0, av) if av is not None else (max(0, mc - max(0, act)) if mc is not None else None)
+        if mc is not None or eff_av is not None:
+            r_max = max(0, mc if mc is not None else int(eff_av or 0))
+            r_init = min(r_max, int(eff_av)) if eff_av is not None else min(2, r_max)
+            blocked = blocked or r_max == 0 or (eff_av is not None and eff_av <= 0)
+        else:
+            r_init, r_max = 2, 4
 
         quotas = m.get("quotas") if isinstance(m.get("quotas"), list) else []
         if not quotas and isinstance(m.get("quota"), dict):
@@ -1431,8 +1444,8 @@ def parse_remote_queue_payload(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
                         "policy_stop_below_pct": stop_pct,
                         "supports_local": False,
                         "supports_remote": True,
-                        "initial_concurrency": 2,
-                        "max_concurrency": 4,
+                        "initial_concurrency": r_init,
+                        "max_concurrency": r_max,
                     }
                 )
             continue
@@ -1464,8 +1477,8 @@ def parse_remote_queue_payload(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
                     "policy_stop_below_pct": stop_pct,
                     "supports_local": False,
                     "supports_remote": True,
-                    "initial_concurrency": 2,
-                    "max_concurrency": 4,
+                    "initial_concurrency": r_init,
+                    "max_concurrency": r_max,
                     "telemetry_at": q.get("updated_at") or m.get("last_seen_at"),
                 }
             )

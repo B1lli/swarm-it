@@ -202,7 +202,13 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" explain --tasks examples/sample_multim
 
 ### 团队共享与多机协作（可选，`swarm_it_team.py`）
 
-不共享任何 API Key、Token 或账号，只用一个只存 JSON 状态的普通 Git 仓库，就能把闲置的 Codex 或 Claude 额度借给自己的其他电脑或队友。省略 `--team-repo` 和 `SWARM_IT_TEAM_REPO` 时，默认放在 `~/.local/share/swarm-it/team/default.git`（或 `$XDG_DATA_HOME/swarm-it/team/default.git`）。
+`swarm_it_team.py` 目前是一个轻量的共享 Git 协调账本，不共享任何 API Key、Token 或账号，默认放在 `~/.local/share/swarm-it/team/default.git`（或 `$XDG_DATA_HOME/swarm-it/team/default.git`）。它当前负责 `join --auto-quota`、跨机 `census` 额度汇聚、CAS 防重复 `claim`、改文件范围与产物契约 `verify`，以及即时 `withdraw` 退出。
+
+当前边界说明：
+
+- 从 `claim` 到 `complete` 之间目前需要队友在自己电脑上通过本地 Codex / Claude 或手动完成，工具尚不会自动拉起远端 Agent 执行任务。
+- `verify` 仅检查写集范围和产物契约，不替代业务单测和人工 code review。
+- 前台一键执行器（`swarm_it_team_run.py`）与结构化任务上下文包正在开发中。
 
 两种常见用法：
 

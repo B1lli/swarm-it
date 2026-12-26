@@ -905,11 +905,12 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         expected_repo = (xdg_home / "swarm-it" / "team" / "default.git").resolve()
         self.assertEqual(pathlib.Path(data["team_repo"]).resolve(), expected_repo)
         self.assertTrue((expected_repo / "HEAD").is_file())
-        self.assertIn("join --remote <git-url>", data["join_command"])
+        self.assertIn("<skill_dir>/scripts/swarm_it_team.py join --remote <git-url>", data["join_command"])
         self.assertIn("--auto-quota", data["join_command"])
         self.assertNotIn("\u2014", data["join_command"])
+        self.assertNotIn("join_note", data)
 
-        # init with --remote emits copy-ready command with that URL
+        # init with --remote emits copy-ready command with that URL and skips stale sync stamp
         r2 = self.root / "xdg-remote"
         rc2, out2, err2 = _team_cli(
             "init", "--member", "host-r", "--remote", str(self.remote),
@@ -917,13 +918,66 @@ class TestTeamFederationGitE2E(unittest.TestCase):
         )
         self.assertEqual(rc2, 0, err2)
         d2 = json.loads(out2)
+        self.assertIn("<skill_dir>/scripts/swarm_it_team.py", d2["join_command"])
         self.assertIn(str(self.remote), d2["join_command"])
         self.assertEqual(d2["team_id"], "alpha")
+        self.assertNotIn("join_note", d2)
+        gd_r2 = sit._resolve_git_dir(r2 / "data" / "team" / "default.git")
+        self.assertFalse(sit._sync_meta_path(gd_r2).exists())
+
+        # init with file:// remote attaches join_note warning
+        r3 = self.root / "xdg-file"
+        rc3, out3, err3 = _team_cli(
+            "init", "--member", "host-f", "--remote", self.remote.as_uri(),
+            env_extra={"SWARM_IT_HOME": str(r3), "SWARM_IT_TEAM_REPO": ""},
+        )
+        self.assertEqual(rc3, 0, err3)
+        d3 = json.loads(out3)
+        self.assertIn("file://", d3.get("join_note", ""))
+        self.assertNotIn("\u2014", d3.get("join_note", ""))
 
         # quota status finds XDG default repo automatically without env var or --team-repo
         rc_q, out_q, err_q = _team_cli("quota", "status", env_extra=env_xdg)
         self.assertEqual(rc_q, 0, err_q)
         self.assertEqual(json.loads(out_q)["machines"], [])
+
+    def test_submit_and_init_do_not_mask_new_peer_in_30s_census(self) -> None:
+        fresh_remote = self.root / "fresh-team.git"
+        sit._git(None, ["init", "--bare", str(fresh_remote)], check=True)
+        host_a = self.root / "host-a.git"
+        host_b = self.root / "host-b.git"
+        self.assertEqual(
+            _team_cli("init", "--team-repo", str(host_a), "--member", "dev-a", "--remote", str(fresh_remote))[0], 0
+        )
+        self.assertEqual(
+            _team_cli(
+                "submit", "--team-repo", str(host_a), "--task-id", "t-sync", "--repo", "app-core",
+                "--write-scope", "app-core:src/a.py", "--summary", "sync check", "--now", self.now,
+            )[0], 0
+        )
+        gd_a = sit._resolve_git_dir(host_a)
+        self.assertFalse(sit._sync_meta_path(gd_a).exists())
+        # dev-b joins right after dev-a submit; census within 30s must fetch and see dev-b
+        self.assertEqual(
+            _team_cli(
+                "join", "--team-repo", str(host_b), "--remote", str(fresh_remote), "--member", "dev-b",
+                "--opt-in", "--remaining-pct", "70", "--reserve-pct", "10", "--max-contribution-pct", "40",
+                "--max-concurrent", "3", "--allowed-repo", "app-core", "--reset-at", self.future_reset,
+                "--now", self.now,
+            )[0], 0
+        )
+        old_env = os.environ.get("SWARM_IT_TEAM_REPO")
+        os.environ["SWARM_IT_TEAM_REPO"] = str(host_a)
+        try:
+            cen = si.run_census(remote_cli=str(TEAM_SCRIPT), skip_local=True, now_ts=sit._parse_ts(self.now))
+        finally:
+            if old_env is None:
+                os.environ.pop("SWARM_IT_TEAM_REPO", None)
+            else:
+                os.environ["SWARM_IT_TEAM_REPO"] = old_env
+        pb = next(p for p in cen["pools"] if p["id"] == "remote-dev-b-codex")
+        self.assertEqual(pb["concurrency_advice"]["max"], 3)
+        self.assertEqual(pb["concurrency_advice"]["initial"], 3)
 
     def test_join_and_auto_quota_end_to_end_and_fail_closed(self) -> None:
         fake_home = self.root / "fake-home"

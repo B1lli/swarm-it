@@ -34,6 +34,7 @@ AST_BUDGETS = {
     "skills/swarm-it/scripts/swarm_it_lib/goal_align.py": 460,
     "skills/swarm-it/scripts/swarm_it_lib/governor.py": 545,
     "skills/swarm-it/scripts/swarm_it_lib/ops.py": 220,
+    "skills/swarm-it/scripts/swarm_it_team.py": 1450,
 }
 
 DOC_BYTE_BUDGETS = {
@@ -43,6 +44,7 @@ DOC_BYTE_BUDGETS = {
     "skills/swarm-it/references/framework.md": 8192,
     "skills/swarm-it/references/governor.md": 3584,
     "skills/swarm-it/references/goal-alignment.md": 3584,
+    "skills/swarm-it/references/team-federation.md": 4096,
 }
 
 

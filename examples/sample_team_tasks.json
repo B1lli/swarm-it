@@ -1,0 +1,61 @@
+{
+  "tasks": [
+    {
+      "task_id": "core-auth-impl",
+      "repo": "app-core",
+      "base_ref": "main",
+      "branch_prefix": "team/",
+      "write_scope": ["app-core:src/auth/"],
+      "depends_on": [],
+      "tier": "T2",
+      "priority": 90,
+      "size": "L",
+      "budget_pct": 10.0,
+      "prefer": "dev-a",
+      "brief_path": "docs/briefs/core-auth.md",
+      "summary": "Core feature implementation owned by Developer A",
+      "output_contract": {
+        "expected_files": ["src/auth/handler.py"],
+        "min_bytes": 40
+      }
+    },
+    {
+      "task_id": "core-auth-tests",
+      "repo": "app-core",
+      "base_ref": "main",
+      "branch_prefix": "team/",
+      "write_scope": ["app-core:tests/test_auth.py"],
+      "depends_on": ["core-auth-impl"],
+      "tier": "T3",
+      "priority": 80,
+      "size": "M",
+      "budget_pct": 5.0,
+      "prefer": "dev-b",
+      "brief_path": "docs/briefs/core-auth-tests.md",
+      "summary": "Unit tests and edge-case coverage delegated to Developer B",
+      "output_contract": {
+        "expected_files": ["tests/test_auth.py"],
+        "min_bytes": 40
+      }
+    },
+    {
+      "task_id": "docs-auth-review",
+      "repo": "app-docs",
+      "base_ref": "main",
+      "branch_prefix": "team/",
+      "write_scope": ["app-docs:guides/auth.md"],
+      "depends_on": ["core-auth-impl"],
+      "tier": "T3",
+      "priority": 70,
+      "size": "S",
+      "budget_pct": 2.0,
+      "prefer": "dev-c",
+      "brief_path": "docs/briefs/auth-guide.md",
+      "summary": "Cross-repo documentation and review delegated to Developer C",
+      "output_contract": {
+        "expected_files": ["guides/auth.md"],
+        "min_bytes": 40
+      }
+    }
+  ]
+}

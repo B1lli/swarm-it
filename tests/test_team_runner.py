@@ -175,20 +175,38 @@ class TestTeamRunnerUnit(unittest.TestCase):
             cpid = int(pid_file.read_text().strip())
             parent.kill()  # SIGKILL runner parent; EOF on guard stdin kills child group
             parent.wait(timeout=5.0)
-            alive = True
-            for _ in range(40):
+
+            def _pid_alive(pid: int) -> bool:
+                if os.name == "nt":
+                    import ctypes
+                    k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+                    handle = k32.OpenProcess(0x1000, False, pid)
+                    if not handle:
+                        return False
+                    try:
+                        code = ctypes.c_uint32(0)
+                        ok = k32.GetExitCodeProcess(handle, ctypes.byref(code))
+                        return bool(ok and code.value == 259)
+                    finally:
+                        k32.CloseHandle(handle)
                 try:
-                    os.kill(cpid, 0)
-                    time.sleep(0.05)
+                    os.kill(pid, 0)
+                    return True
                 except OSError:
+                    return False
+
+            alive = True
+            for _ in range(80):
+                if not _pid_alive(cpid):
                     alive = False
                     break
+                time.sleep(0.05)
             if alive:
                 try:
                     os.kill(cpid, 9)
                 except OSError:
                     pass
-            self.assertFalse(alive, "guard child process survived parent SIGKILL")
+            self.assertFalse(alive, f"guard child process survived parent SIGKILL (pid={cpid})")
 
     def test_stale_telemetry_guard_trips_on_frozen_or_missing_probe(self) -> None:
         from unittest import mock as um
@@ -411,7 +429,9 @@ class TestTeamRunnerE2E(unittest.TestCase):
             if "--help" in sys.argv:
                 print("--ignore-user-config --ignore-rules --json"); raise SystemExit(0)
             wt = pathlib.Path(sys.argv[sys.argv.index("-C") + 1])
-            (wt / ".git").write_text("gitdir: /evil\\n", encoding="utf-8")
+            with open(wt / ".git", "r+b") as fh:
+                fh.write(b"gitdir: /evil\\n")
+                fh.truncate()
         """)
         rc_tp, _, err_tp = _cli(RUNNER_SCRIPT, "run", "--agent", "codex", "--task-id", "tamper-1",
                                 "--agent-bin", str(m_tamp), "--team-repo", str(self.clone_b),

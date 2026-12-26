@@ -1312,7 +1312,7 @@ class TestTeamFederationGitE2E(unittest.TestCase):
             "--commit", sha1, "--used-pct", "2", "--repo-dir", str(work), "--now", self.now,
         )[0], 0)
 
-        # Insecure verify_profiles.json (0644) rejected
+        # Insecure verify_profiles.json (0644) rejected on POSIX (NTFS lacks POSIX mode bits)
         prof_p = sit._local_dir(gd_a) / "verify_profiles.json"
         probe_script = (
             "import pathlib, sys; sys.exit(0 if 'v = 2' in pathlib.Path('src/app.py').read_text() else 1)"
@@ -1322,12 +1322,13 @@ class TestTeamFederationGitE2E(unittest.TestCase):
             "timeout_sec": 30, "repos": ["app-core"], "gate_paths": ["src/gate.py"],
         }}}) + "\n"
         sit._io.atomic_write_text_durable(str(prof_p), prof_doc, mode=0o644)
-        rc_iu, _, err_iu = _team_cli(
-            "review", "--team-repo", str(self.clone_a), "--task-id", "align-1",
-            "--repo-dir", str(work), "--now", self.now,
-        )
-        self.assertEqual(rc_iu, 3)
-        self.assertIn("PROFILE_STORE_UNSAFE", err_iu)
+        if os.name != "nt":
+            rc_iu, _, err_iu = _team_cli(
+                "review", "--team-repo", str(self.clone_a), "--task-id", "align-1",
+                "--repo-dir", str(work), "--now", self.now,
+            )
+            self.assertEqual(rc_iu, 3)
+            self.assertIn("PROFILE_STORE_UNSAFE", err_iu)
         os.chmod(prof_p, 0o600)
 
         # review shows check a1 == fail; --attest a1 CANNOT override fail

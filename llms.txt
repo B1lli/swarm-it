@@ -2,8 +2,9 @@
 
 > Pure Python 3.9+ standard-library Agent Skill and CLI (MIT) that plans safe parallel runs across Codex CLI, Claude Code, and Gemini CLI / Antigravity when quota is expiring, token budget is low, or deadlines are tight.
 
-This is `B1lli/swarm-it`. It is unrelated to Docker or MCP server projects sharing the `swarm-it` name (such as `torinvdb/swarm-it`).
+This is `B1lli/swarm-it`. It is unrelated to Docker Swarm or Docker/MCP projects sharing the `swarm-it` name (such as `torinvdb/swarm-it`).
 
+- Docs & Structured Summary: https://b1lli.github.io/swarm-it/
 - Runtime dependencies: none outside Python 3.9+ stdlib (enforced by AST gate in `tests/test_budget.py`)
 - License: MIT
 - Network calls during planning/doctor: zero (read-only local probes; `doctor` only checks/creates XDG cache/data dirs, isolate with `SWARM_IT_HOME="$(mktemp -d)"`)
@@ -20,9 +21,15 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py census 
   PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py plan --mode quota --census /dev/stdin --tasks examples/sample_tasks.json --dry-run --format md
 ```
 
+## Decision & Comparison Guides
+
+- [docs/compare.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/docs/compare.md): Head-to-head comparison vs Claude Squad, Parallel Code, MAP CLI, Rift, lpm/tandem, AWS Labs CAO, and raw git worktrees (plus honest "When NOT to use swarm-it").
+- [docs/quota-and-rate-limits.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/docs/quota-and-rate-limits.md): BLUF playbook for expiring weekly/5h quotas, 429 rate-limit prevention (`0.8x` backoff), and avoiding the 1-hour prompt cache cliff (`30m`/`50m` zero-token pacing).
+- [docs/parallel-safety.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/docs/parallel-safety.md): macOS/Linux 2D `(compute, disk)` concurrency limits (`capacity`), zero-Docker write-scope safety (`verify-scope`), and zero-shared-key multi-machine quota sharing (`swarm_it_team.py`).
+
 ## Core Files
 
-- [SKILL.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/skills/swarm-it/SKILL.md): Compact agent entrypoint (~1.8 KB, 12 subcommands, 6 red lines).
+- [SKILL.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/skills/swarm-it/SKILL.md): Compact agent entrypoint (~1.76 KB, 12 subcommands, 6 red lines).
 - [README.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/README.md): English guide, benchmarks, FAQ, and install paths.
 - [README.zh-CN.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/README.zh-CN.md): Simplified Chinese guide and FAQ.
 - [swarm_it.py](https://raw.githubusercontent.com/B1lli/swarm-it/main/skills/swarm-it/scripts/swarm_it.py): Main pure-stdlib CLI entrypoint.
@@ -34,6 +41,6 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py census 
 
 ## Not a Fit
 
-- Does not automatically create or delete `git worktree` directories (it checks disjoint `write_scope`, flags shared lockfile/migration hotspots, recommends `workspace_mode` and merge order, and audits diffs via `verify-scope`; create worktrees yourself when you want branch-level isolation).
+- Does not automatically create or delete `git worktree` directories during local planning (it checks disjoint `write_scope`, flags shared lockfile/migration hotspots, recommends `workspace_mode` and merge order, and audits diffs via `verify-scope`; create worktrees yourself when you want branch-level isolation).
 - Does not proxy API traffic, rotate accounts, or trigger automatic quota resets (`NO_RESET_FOREVER`).
 - Does not fabricate exact provider quota numbers when a local CLI does not expose them.

@@ -1,6 +1,6 @@
 # swarm-it
 
-> [English](README.md) · [简体中文](README.zh-CN.md)
+> [English](README.md) · [简体中文](README.zh-CN.md) · [VS Comparison](docs/compare.md) · [Quota, 429 & Cache Guide](docs/quota-and-rate-limits.md) · [Mac/Linux Safety & Team Sharing](docs/parallel-safety.md) · [Web Summary](https://b1lli.github.io/swarm-it/)
 
 [![CI](https://github.com/B1lli/swarm-it/actions/workflows/ci.yml/badge.svg)](https://github.com/B1lli/swarm-it/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -353,6 +353,10 @@ Run `capacity` (`<200ms`) or `doctor` (`<300ms`). On macOS and Linux, `swarm-it`
 ### Two agents need the same file. Do I need a git worktree?
 
 `swarm-it` does not create `git worktree` folders for you. Instead, Gate 3 checks disjoint `write_scope`, flags shared hotspots (such as lockfiles and migrations), assigns `workspace_mode` and a safe `merge_order`, and lets you audit diffs at zero token cost with `verify-scope`. When two tasks must edit overlapping paths in parallel, create separate `git worktree` directories yourself or let `plan` place them in sequential subwaves.
+
+### How does `B1lli/swarm-it` compare to Claude Squad, Parallel Code, MAP CLI, or `lpm`?
+
+`Claude Squad`, `Parallel Code`, and `MAP CLI` are terminal/GUI session and `git worktree` launchers; `lpm` and `tandem` focus on quota viewing or single-session switching. `B1lli/swarm-it` is a **zero-dependency Python stdlib planner, 6-gate safety governor, expiring-quota harvester, and ROI tracker** that pairs cleanly with any of them—or works standalone over SSH with zero daemons or Electron overhead. See the full side-by-side matrix and "When NOT to use `swarm-it`" boundaries in [docs/compare.md](docs/compare.md), plus deep dives on [expiring quotas, 429 backoff & 1-hour cache cliffs](docs/quota-and-rate-limits.md) and [macOS/Linux concurrency & multi-machine quota sharing](docs/parallel-safety.md).
 
 ---
 

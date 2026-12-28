@@ -1,6 +1,6 @@
 # swarm-it
 
-> [English](README.md) · [简体中文](README.zh-CN.md)
+> [English](README.md) · [简体中文](README.zh-CN.md) · [竞品横评对比](docs/compare.md) · [临期额度 / 429 / 缓存指南](docs/quota-and-rate-limits.md) · [Mac/Linux 防卡死与多机共享](docs/parallel-safety.md) · [Web 摘要页](https://b1lli.github.io/swarm-it/)
 
 [![CI](https://github.com/B1lli/swarm-it/actions/workflows/ci.yml/badge.svg)](https://github.com/B1lli/swarm-it/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -308,6 +308,10 @@ rm -rf /tmp/swarm-it
 ### 两个 Agent 要改同一个文件，需要自己建 git worktree 吗？
 
 `swarm-it` 不会替你自动创建或删除 `git worktree`。它的第 3 道检查会校验互不重叠的 `write_scope`，标出锁文件、数据库迁移等共享热点，给出 `workspace_mode` 与推荐合并顺序，并支持完工后零 Token 运行 `verify-scope` 核对 `git diff`。如果两个任务确实需要并行修改重叠目录，请自行创建独立 `git worktree`，或交给 `plan` 自动错开到先后波次。
+
+### `B1lli/swarm-it` 和 Claude Squad、Parallel Code、MAP CLI、`lpm` 有什么区别？
+
+`Claude Squad`、`Parallel Code`、`MAP CLI` 主打 `tmux`/GUI 会话和 `git worktree` 启动器，`lpm` / `tandem` 主打额度看板或单会话切换；而 `B1lli/swarm-it` 是**纯 Python 标准库零依赖的排班规划器、6 道安全门控、临期额度收割器与 ROI 复盘器**，可与它们组合使用，也能在纯 SSH 下无守护进程独立运行。完整横评矩阵与“何时不该用 `swarm-it`”边界见 [docs/compare.md](docs/compare.md)，专项指南见 [临期额度、429 退避与 1 小时缓存断崖](docs/quota-and-rate-limits.md) 与 [Mac/Linux 并发安全与多机额度共享](docs/parallel-safety.md)。
 
 ---
 

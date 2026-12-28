@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>B1lli/swarm-it — Zero-Dependency Python Scheduler for Parallel Claude Code, Codex CLI &amp; Gemini CLI</title>
+  <meta name="description" content="Pure Python 3.9+ stdlib Agent Skill and CLI (MIT) to schedule parallel Claude Code, Codex CLI, and Gemini CLI tasks safely around expiring quotas, 429 rate limits, 30m/50m prompt cache pacing, CPU/RAM/disk floors, and git write conflicts.">
+  <link rel="canonical" href="https://b1lli.github.io/swarm-it/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="B1lli/swarm-it — Parallel Scheduler for Claude Code, Codex CLI &amp; Gemini CLI">
+  <meta property="og:description" content="Zero-dependency Python 3.9+ stdlib planner and governor for expiring quotas, 429 backoff (0.8x), 30m/50m prompt cache pacing, 2D CPU/disk floors, and write-scope safety.">
+  <meta property="og:url" content="https://b1lli.github.io/swarm-it/">
+  <style>
+    :root { --bg:#0d1117; --card:#161b22; --border:#30363d; --fg:#e6edf3; --muted:#8b949e; --accent:#58a6ff; --ok:#3fb950; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.6; }
+    main { max-width: 960px; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+    h1, h2, h3 { line-height: 1.25; }
+    h1 { font-size: 2rem; margin: 0 0 0.75rem; }
+    h2 { margin-top: 2.5rem; border-bottom: 1px solid var(--border); padding-bottom: 0.4rem; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .bluf { background: var(--card); border: 1px solid var(--border); border-left: 4px solid var(--ok); padding: 1rem 1.25rem; border-radius: 6px; margin: 1.25rem 0; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 1.25rem 0; }
+    .btn { display: inline-block; padding: 0.55rem 1rem; border-radius: 6px; border: 1px solid var(--border); background: var(--card); color: var(--fg); font-weight: 600; font-size: 0.92rem; }
+    .btn.primary { background: #238636; border-color: #2ea043; color: #fff; }
+    pre { background: var(--card); border: 1px solid var(--border); padding: 1rem; border-radius: 6px; overflow-x: auto; font-size: 0.88rem; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.9em; }
+    table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.92rem; }
+    th, td { border: 1px solid var(--border); padding: 0.6rem 0.75rem; text-align: left; vertical-align: top; }
+    th { background: var(--card); }
+    .muted { color: var(--muted); font-size: 0.92rem; }
+    footer { margin-top: 3rem; padding-top: 1.25rem; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.88rem; }
+  </style>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": ["SoftwareApplication", "SoftwareSourceCode"],
+        "name": "B1lli/swarm-it",
+        "alternateName": "swarm-it",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "macOS, Linux, Windows (beta)",
+        "programmingLanguage": "Python 3.9+",
+        "runtimePlatform": "Python 3.9+ standard library (zero third-party dependencies)",
+        "license": "https://opensource.org/licenses/MIT",
+        "softwareVersion": "3.1.0",
+        "codeRepository": "https://github.com/B1lli/swarm-it",
+        "url": "https://b1lli.github.io/swarm-it/",
+        "description": "Zero-dependency Python 3.9+ stdlib Agent Skill and CLI that schedules parallel Claude Code, Codex CLI, and Gemini CLI runs safely around expiring quotas, 429 rate limits, 30m/50m prompt cache pacing, 2D CPU/RAM/disk floors, and git write-scope conflicts.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "How do I use up expiring Claude Code or Codex CLI weekly quota before reset without creating code bloat?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Run swarm_it.py census and plan --mode quota --auto-capacity --dry-run to rank tasks by EV/WSJF within the remaining window, hold tasks that will not finish before reset, and run suggest-fillers for stop-anytime tests or docs. If nothing high-value fits, swarm-it explicitly advises leaving quota unspent instead of generating code bloat."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How do I prevent 429 rate limits and 1-hour prompt cache cliffs when running parallel coding agents?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "B1lli/swarm-it staggers Wave-0 startup to <=40% host capacity, enforces a >=10% reserve floor, splits tasks across Claude Code, Codex CLI, and Gemini CLI, uses gentle 0.8x multiplicative backoff on 429 instead of 0.5x halving, and clamps monitoring timers from 60m to 50m via zero-token pace checks so 1-hour prompt caches stay warm."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How many Claude Code or Codex CLI agents can my Mac or Linux machine run without freezing?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Run swarm_it.py capacity (<200ms). It measures orthogonal 2D compute and disk headroom—physical CPU cores, load average, usable RAM, swap pressure, CPU hogs (>=150%), and free disk (18 GB hard floor)—reserving >=20% CPU and >=15% RAM for interactive work."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How is B1lli/swarm-it different from Claude Squad, Parallel Code, and Docker Swarm?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "B1lli/swarm-it is unrelated to Docker Swarm. Unlike tmux/GUI worktree launchers such as Claude Squad or Parallel Code, swarm-it is a zero-dependency Python stdlib planner, 6-gate safety governor, quota harvester, and ROI tracker that pairs cleanly with git worktrees or tmux."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How can I share unused Claude Code or Codex quota across two laptops or a small team safely?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Use swarm_it_team.py and swarm_it_team_run.py (v3.1.0), an opt-in JSON-only Git coordination ledger with zero shared API keys or passwords. Each machine runs its own authenticated CLI locally in foreground worktrees, keeps a configurable reserve floor, and can withdraw anytime."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+<main>
+  <p class="muted">MIT Open Source · Pure Python 3.9+ Stdlib · Zero Dependencies · Agent Skill (1.76 KB) &amp; CLI</p>
+  <h1><code>B1lli/swarm-it</code> — Safe Parallel Scheduling for Claude Code, Codex CLI &amp; Gemini CLI</h1>
+
+  <div class="bluf">
+    <strong>Bottom Line (BLUF):</strong> <code>B1lli/swarm-it</code> is a zero-dependency Python 3.9+ stdlib Agent Skill and CLI that plans safe parallel runs across <strong>Claude Code, Codex CLI, and Gemini CLI</strong> when quotas are expiring, rate limits (<code>429</code>) are tight, or deadlines are close. It enforces 2D <code>(compute, disk)</code> host safety floors (20% CPU / 15% RAM / 18 GB disk), disjoint <code>write_scope</code> collision gates, gentle <code>0.8x</code> backoff on <code>429</code>, and zero-token <code>30m</code>/<code>50m</code> prompt-cache pacing. Unrelated to Docker Swarm or Docker/MCP projects named <code>swarm-it</code>.
+  </div>
+
+  <div class="cta-row">
+    <a class="btn primary" href="https://github.com/B1lli/swarm-it">View on GitHub (B1lli/swarm-it)</a>
+    <a class="btn" href="https://github.com/B1lli/swarm-it/blob/main/docs/compare.md">VS Comparison Guide</a>
+    <a class="btn" href="https://github.com/B1lli/swarm-it/blob/main/docs/quota-and-rate-limits.md">Quota, 429 &amp; Cache Guide</a>
+    <a class="btn" href="https://github.com/B1lli/swarm-it/blob/main/docs/parallel-safety.md">Mac/Linux Safety &amp; Team Sharing</a>
+    <a class="btn" href="llms.txt">llms.txt</a>
+  </div>
+
+  <h2>10-Second Install &amp; Zero-Trust Offline Audit</h2>
+  <pre><code># Preview and install as an Agent Skill
+npx skills add B1lli/swarm-it --list
+npx skills add B1lli/swarm-it
+
+# Or audit offline with zero network calls and zero API tokens
+git clone --depth 1 https://github.com/B1lli/swarm-it.git &amp;&amp; cd swarm-it
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -v
+PYTHONDONTWRITEBYTECODE=1 python3 -B evals/run_eval.py sim</code></pre>
+
+  <h2><code>swarm-it</code> vs Claude Squad, Parallel Code, MAP CLI &amp; Quota Monitors</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Capability</th>
+        <th><code>B1lli/swarm-it</code></th>
+        <th>Claude Squad / MAP CLI</th>
+        <th>Parallel Code / Orca</th>
+        <th><code>lpm</code> / <code>tandem</code></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Runtime dependencies</td>
+        <td><strong>Zero</strong> (Python 3.9+ stdlib only)</td>
+        <td>Go / daemon + <code>tmux</code></td>
+        <td>Desktop GUI / Electron</td>
+        <td>App / CLI plugin</td>
+      </tr>
+      <tr>
+        <td>Expiring quota EV/WSJF scheduling + fillers</td>
+        <td><strong>Yes</strong> (<code>plan --mode quota</code>, <code>suggest-fillers</code>)</td>
+        <td>No</td>
+        <td>No</td>
+        <td>Monitor / 1-to-1 switch only</td>
+      </tr>
+      <tr>
+        <td>2D CPU / RAM / 18 GB disk host floors</td>
+        <td><strong>Yes</strong> (<code>capacity</code> &lt;200ms)</td>
+        <td>No</td>
+        <td>No</td>
+        <td>No</td>
+      </tr>
+      <tr>
+        <td>429 <code>0.8x</code> backoff &amp; <code>30m</code>/<code>50m</code> cache-cliff pacing</td>
+        <td><strong>Yes</strong> (<code>pace</code> 60m&rarr;50m clamp)</td>
+        <td>No</td>
+        <td>No</td>
+        <td>No</td>
+      </tr>
+      <tr>
+        <td>Pre-flight <code>write_scope</code> &amp; 0-token <code>verify-scope</code></td>
+        <td><strong>Yes</strong> (Gate 3 + diff audit)</td>
+        <td>Worktrees only</td>
+        <td>Worktrees + GUI diff</td>
+        <td>No</td>
+      </tr>
+      <tr>
+        <td>Multi-machine idle quota sharing (zero shared keys)</td>
+        <td><strong>Yes</strong> (<code>swarm_it_team.py</code>)</td>
+        <td>No</td>
+        <td>Mobile viewer only</td>
+        <td>No</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>Full head-to-head comparison and honest "When NOT to use <code>swarm-it</code>" boundaries: <a href="https://github.com/B1lli/swarm-it/blob/main/docs/compare.md">docs/compare.md</a>.</p>
+
+  <h2>Reproducible Benchmarks (0 API Tokens)</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Arm (22-Scenario <code>eval_sim</code>)</th>
+        <th>Assertion Pass Rate</th>
+        <th>Host Overload</th>
+        <th>Result vs <code>swarm-it</code> V3</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong><code>with_swarm_it</code> (V3)</strong></td>
+        <td><strong>100.0%</strong></td>
+        <td><strong>0m CPU / 0m disk</strong></td>
+        <td>Speed 0.886 · Quota 0.909 · 0 vetoes</td>
+      </tr>
+      <tr>
+        <td><code>naive_serial</code></td>
+        <td>93.2%</td>
+        <td>36m disk overload (S06)</td>
+        <td>V3 delivers <strong>2.16x speedup + 1.09x ROI</strong></td>
+      </tr>
+      <tr>
+        <td><code>naive_uncontrolled_parallel</code></td>
+        <td>90.2%</td>
+        <td>29m CPU / 12m disk</td>
+        <td>V3 delivers <strong>1.15x ROI</strong> with zero overload</td>
+      </tr>
+    </tbody>
+  </table>
+  <p class="muted">Self-ablation proof: ultra-lean <code>SKILL.md</code> (<code>1.76 KB</code>) cuts skill input tax by 84% vs legacy <code>9.8 KB</code> and reduced total run cost by 39% vs bare no-skill runs on <code>evals/live_mini/</code>.</p>
+
+  <h2>Frequently Asked Questions</h2>
+
+  <h3>How do I use up expiring Claude Code or Codex weekly quota safely?</h3>
+  <p>Run <code>census</code> followed by <code>plan --mode quota --auto-capacity --dry-run</code> to rank tasks by EV/WSJF inside the remaining window and hold tasks that will not finish before reset. Use <code>suggest-fillers</code> for read-only, stop-anytime tests or doc tasks—or leave quota unspent when nothing high-value fits. See <a href="https://github.com/B1lli/swarm-it/blob/main/docs/quota-and-rate-limits.md">docs/quota-and-rate-limits.md</a>.</p>
+
+  <h3>How do I avoid 429 rate limits and the 1-hour prompt cache cliff?</h3>
+  <p>Stagger Wave-0 startup with <code>quickstart</code>, split workloads across Claude Code, Codex CLI, and Gemini CLI, keep a <code>&gt;=10%</code> reserve floor, apply gentle <code>0.8x</code> multiplicative backoff on <code>429</code>, and run zero-token <code>pace</code> checks every <strong>30m or 50m</strong> instead of 60m so hot prompt caches do not expire on the hour.</p>
+
+  <h3>How many coding agents can my Mac or Linux host run without freezing?</h3>
+  <p>Run <code>swarm_it.py capacity</code> (<code>&lt;200ms</code>). It measures physical CPU cores, smoothed load, usable RAM, swap pressure, CPU hogs (<code>&gt;=150%</code>), and free disk against an <code>18 GB</code> floor while reserving <code>&gt;=20%</code> CPU and <code>&gt;=15%</code> RAM for interactive work. See <a href="https://github.com/B1lli/swarm-it/blob/main/docs/parallel-safety.md">docs/parallel-safety.md</a>.</p>
+
+  <h3>How do I share unused quota across two laptops or a small team without sharing passwords?</h3>
+  <p>Use <code>swarm_it_team.py</code> and <code>swarm_it_team_run.py</code> (shipped in <code>v3.1.0</code>). State lives in a plain JSON Git repo with zero shared API keys or credentials; each machine runs its own authenticated CLI in isolated worktrees with a local reserve floor and can withdraw anytime.</p>
+
+  <footer>
+    <p><a href="https://github.com/B1lli/swarm-it">GitHub Repository</a> · <a href="https://github.com/B1lli/swarm-it/blob/main/README.zh-CN.md">简体中文</a> · <a href="llms.txt">llms.txt</a> · <a href="sitemap.xml">sitemap.xml</a> · MIT License © 2026 B1lli</p>
+  </footer>
+</main>
+</body>
+</html>

@@ -1,0 +1,300 @@
+# B1lli/swarm-it
+
+> Pure Python 3.9+ standard-library Agent Skill and CLI (MIT) that plans safe parallel runs across Codex CLI, Claude Code, and Gemini CLI / Antigravity when quota is expiring, token budget is low, or deadlines are tight.
+
+This is `B1lli/swarm-it`. It is unrelated to Docker Swarm or Docker/MCP projects sharing the `swarm-it` name (such as `torinvdb/swarm-it`).
+
+- Docs & Structured Summary: https://b1lli.github.io/swarm-it/
+- Full Single-File LLM Bundle: https://b1lli.github.io/swarm-it/llms-full.txt
+- Runtime dependencies: none outside Python 3.9+ stdlib (enforced by AST gate in `tests/test_budget.py`)
+- License: MIT
+- Network calls during planning/doctor: zero (read-only local probes; `doctor` only checks/creates XDG cache/data dirs, isolate with `SWARM_IT_HOME="$(mktemp -d)"`)
+- Preview before install: `npx skills add B1lli/swarm-it --list`
+- One-command install: `npx skills add B1lli/swarm-it`
+
+## Inspect and Verify Offline
+
+```bash
+git clone --depth 1 https://github.com/B1lli/swarm-it.git && cd swarm-it
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -v
+SWARM_IT_HOME="$(mktemp -d)" PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py doctor --format md
+PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py census --skip-local --pools-json examples/sample_pools.json --format json | \
+  PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py plan --mode quota --census /dev/stdin --tasks examples/sample_tasks.json --dry-run --format md
+```
+
+## Decision & Comparison Guides
+
+- [docs/compare.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/docs/compare.md): Head-to-head comparison (reviewed 2026-12-28) vs Claude Squad, Parallel Code, MAP CLI, Rift, lpm/tandem, quota-burn-for-t3, agent-delegate, claude-code-orchestrator, and raw git worktrees.
+- [docs/quota-and-rate-limits.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/docs/quota-and-rate-limits.md): BLUF playbook for expiring weekly/5h quotas, recommended `0.8x` 429 concurrency backoff, and `30m`/`50m` zero-token drift pacing before 1-hour cache boundaries.
+- [docs/parallel-safety.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/docs/parallel-safety.md): macOS/Linux 2D `(compute, disk)` concurrency limits (`capacity`), zero-Docker write-scope safety (`verify-scope`), and zero-shared-key multi-machine quota sharing (`swarm_it_team.py`).
+- [Troubleshooting FAQ (HTML)](https://b1lli.github.io/swarm-it/troubleshooting/): Failure-driven answers for 429s at 60% quota, weekly vs 5h binding windows, 16 GB Mac swap beachballing, worktree lockfile/migration collisions, and multi-Mac offloading.
+
+## Core Files
+
+- [SKILL.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/skills/swarm-it/SKILL.md): Compact agent entrypoint (~1.76 KB, 12 subcommands, 6 red lines).
+- [README.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/README.md): English guide, benchmarks, FAQ, and install paths.
+- [README.zh-CN.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/README.zh-CN.md): Simplified Chinese guide and FAQ.
+- [swarm_it.py](https://raw.githubusercontent.com/B1lli/swarm-it/main/skills/swarm-it/scripts/swarm_it.py): Main pure-stdlib CLI entrypoint.
+- [framework.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/skills/swarm-it/references/framework.md): 6 scheduling gates, 2D `(compute, disk)` floors, and safety invariants.
+- [governor.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/skills/swarm-it/references/governor.md): CAS-fenced control plane and `dispatch_unknown` triple barrier.
+- [goal-alignment.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/skills/swarm-it/references/goal-alignment.md): Optional `goal_contract.v1` and anti-Goodhart rules.
+- [test_budget.py](https://raw.githubusercontent.com/B1lli/swarm-it/main/tests/test_budget.py): AST stdlib-only and doc-size gate.
+- [test_public_sanitization.py](https://raw.githubusercontent.com/B1lli/swarm-it/main/tests/test_public_sanitization.py): Hygiene and zero-secret gate.
+
+## Not a Fit
+
+- Does not automatically create or delete `git worktree` directories during local planning (it checks disjoint `write_scope`, flags shared lockfile/migration hotspots, recommends `workspace_mode` and merge order, and audits diffs via `verify-scope`; create worktrees yourself when you want branch-level isolation).
+- Does not proxy API traffic, rotate accounts, or trigger automatic quota resets (`NO_RESET_FOREVER`).
+- Does not fabricate exact provider quota numbers when a local CLI does not expose them.
+
+---
+
+# `B1lli/swarm-it` vs Claude Squad, Parallel Code, MAP CLI, lpm, and Raw Git Worktrees
+
+**Short answer (BLUF):** Use **`B1lli/swarm-it`** when your core question is *"Which combination of pending coding tasks delivers the highest verified value before my quota resets without overloading my machine?"* It is a **zero-dependency Python 3.9+ stdlib** planner and governance layer for **Claude Code, Codex CLI, and Gemini CLI** covering expiring-quota EV/WSJF ranking, 2D `(compute, disk)` host capacity checks, pre-flight disjoint `write_scope` + post-flight `verify-scope` audits, recommended `0.8x` concurrency backoff on `429`, and `30m`/`50m` zero-token drift pacing. Unlike GUI apps (`Parallel Code`, `Orca`) or `tmux`/worktree launchers (`Claude Squad`, `MAP CLI`, `Rift`), `swarm-it` composes *with* your existing terminal, `tmux`, or `git worktree` workflow—without Docker, Node.js, Electron, or background daemons.
+
+> **Disambiguation & Review Date:** This guide covers `B1lli/swarm-it` (MIT, pure Python stdlib Agent Skill & CLI), last reviewed **2026-12-28**. Unrelated to Docker Swarm or Docker/MCP projects sharing the `swarm-it` name. Cells marked `Not documented` mean the capability was not established in public docs at review time.
+
+---
+
+## Side-by-Side Comparison Matrix
+
+| Dimension | `B1lli/swarm-it` | Claude Squad (`cs`) | Parallel Code | MAP CLI / Rift | `lpm` / `claude-quotas` / `tandem` | AWS Labs CAO / Heavy Frameworks | Raw `git worktree` + Bash |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Primary Job** | Quota-aware & speed-aware **multi-agent planner, safety governor & ROI tracker** | `tmux` + worktree TUI session launcher | Desktop GUI worktree & visual diff app | Lightweight worktree + port/tmux launcher | Quota usage viewer / single-session handoff | Local server / full agent framework | Manual branch & folder isolation |
+| **Runtime Dependencies** | **Zero** (Python 3.9+ stdlib only, AST-verified) | Go binary + `tmux` + Git | Electron / native desktop app | Daemon (`mapd`) / Bun + Node | Desktop app / Node / CLI plugins | Local API server + `tmux` / framework stack | Git + shell |
+| **Expiring Quota Harvest & EV/WSJF Ranking** | **Yes** (`census`, `plan --mode quota`, `suggest-fillers`, `report`) | Not documented | Not documented | Not documented | Monitoring or 1-to-1 handoff only | Not documented | Manual |
+| **Host 2D `(compute, disk)` Guardrails** | **Yes** (`capacity` `<200ms`: reserves 20% CPU, 15% RAM, 18 GB disk) | Not documented | Not documented | Not documented | Not documented | Not documented | Manual |
+| **Write-Scope & Hotspot Protection** | **Yes** (Gate 3 disjoint scopes + lockfile/migration flags + 0-token `verify-scope`) | Worktree isolation | Worktree isolation | Worktree isolation | Not documented | Varies | Manual |
+| **429 Backoff & 30m/50m Drift Pacing** | **Yes** (`0.8x` backoff + `pace` `60m->50m` clamp) | Not documented | Not documented | Not documented | Not documented | Not documented | Manual |
+| **Cross-Machine Idle Quota Sharing (No Shared Keys)** | **Yes** (`swarm_it_team.py`, opt-in JSON Git ledger, zero shared keys) | Not documented | Remote/mobile replies to local host | Not documented | Not documented | Not documented | Manual |
+| **Works Over Headless SSH & Agent Skills (`SKILL.md`)** | **Yes** (`1.76 KB` `SKILL.md` for Claude Code, Codex, Gemini CLI) | SSH yes, not an Agent Skill | Desktop GUI only | CLI yes | Varies | Partial | Yes |
+| **License** | **MIT** | AGPL-3.0 | MIT | MIT | Varies | Apache-2.0 / Varies | Built-in |
+
+---
+
+## Which Open-Source Tools Actually Schedule Coding Agents Around Quota Limits?
+
+Several newer projects overlap directly with quota-aware scheduling and should be compared on equal footing:
+
+- **[Quota Burn for T3](https://github.com/Nejilu/quota-burn-for-t3)**: Schedules goals around remaining subscription and weekly reset windows.
+- **[agent-delegate](https://github.com/goingafk/agent-delegate)**: Enforces cross-CLI per-agent quota caps, isolated worktrees, scope checks, and verification.
+- **[Claude Code Orchestrator](https://github.com/Toragonite/claude-code-orchestrator)**: Provides quota-aware worker dispatch, cooldowns, and failover.
+- **Native harness features (`Claude Code Agent Teams`, `Codex Worktrees`)**: Built-in single-provider task coordination and checkout isolation.
+
+**Choose `B1lli/swarm-it`** when your primary problem is pre-flight **multi-task EV/WSJF ranking** across heterogeneous CLIs (deciding *which* tasks fit before reset, which fillers are worth running, and when to leave quota unspent), combined with 2D `(compute, disk)` host headroom, write-scope conflict serialization, and zero third-party runtime dependencies.
+
+---
+
+## When Should I Choose a Different Tool Instead?
+
+Honest boundaries save time:
+
+- **Choose `Parallel Code` or `Orca`** if your top priority is a visual desktop GUI with side-by-side graphical diff review and automatic worktree lifecycle management.
+- **Choose `Claude Squad`, `MAP CLI`, or `Rift`** if you primarily want a fast terminal launcher that creates `git worktree` folders, binds dev-server ports, and multiplexes `tmux` panes for you (`swarm-it` does not auto-create `git worktree` directories during local planning; it flags conflicts, assigns `workspace_mode` and `merge_order`, and verifies diffs with `verify-scope`).
+- **Choose `lpm` or `RTK`** alongside `swarm-it` if you want a real-time menu-bar quota dashboard (`lpm`) or bash stdout token compression (`RTK`). They are complementary, not mutually exclusive.
+- **Choose an official API gateway (like LiteLLM)** if you need centralized HTTP proxying or org-level API key rate limiting across dozens of engineers (`swarm-it` never proxies API traffic or touches credentials).
+
+---
+
+## Can I Pair `swarm-it` with `git worktree`, `tmux`, or `Claude Squad`?
+
+**Yes—that is the recommended setup.** Let `swarm-it` act as the **pre-flight planner and post-flight verifier**:
+
+1. Run `capacity` and `plan --mode speed|quota --dry-run` to see safe concurrency, task waves, disjoint `write_scope`, and pool assignments (`Claude Code`, `Codex CLI`, `Gemini CLI`).
+2. Launch the selected wave in your preferred runner (plain terminals, `tmux`, `git worktree`, or `Claude Squad`).
+3. Run `pace` every `30m` or `50m` (zero LLM tokens) to detect burn-rate drift and avoid 1-hour prompt cache expiry.
+4. Run `verify-scope` (0-token `git diff` audit) and `report --append-ledger` to measure saved quota and calibrate future P50/P90 estimates.
+
+---
+
+## How Can I Verify `B1lli/swarm-it` Offline Before Installing?
+
+You can inspect every import, test, and deterministic A/B benchmark locally with **zero API tokens and zero network calls**:
+
+```bash
+git clone --depth 1 https://github.com/B1lli/swarm-it.git && cd swarm-it
+# 1. Verify pure Python 3.9+ stdlib imports, zero secrets, and all unit tests:
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -v
+# 2. Reproduce the 22-scenario A/B simulation eval (~1s, 0 tokens):
+PYTHONDONTWRITEBYTECODE=1 python3 -B evals/run_eval.py sim
+# 3. Preview a quota-harvest plan offline with sample fixtures:
+PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py census --skip-local --pools-json examples/sample_pools.json --format json | \
+  PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py plan --mode quota --census /dev/stdin --tasks examples/sample_tasks.json --dry-run --format md
+```
+
+**Related guides:**
+- [Expiring Quotas, 429 Rate Limits & Prompt Cache Cliffs](quota-and-rate-limits.md)
+- [Safe Parallel Agents on macOS/Linux & Multi-Machine Quota Sharing](parallel-safety.md)
+- [Main README](../README.md) · [llms.txt](../llms.txt)
+
+---
+
+# Expiring Quotas, 429 Rate Limits & 1-Hour Prompt Cache Cliffs (Claude Code, Codex CLI, Gemini CLI)
+
+**Short answer (BLUF):** To turn expiring weekly/5-hour Claude Code or Codex CLI quotas into verified work while reducing `429` throttling and missed cache windows, run `swarm-it` in **`--mode quota`** with three controls: (1) EV/WSJF task ranking + stop-anytime `suggest-fillers` (explicitly leaving quota unspent if nothing high-value fits), (2) recommended **`0.8x` concurrency backoff** (`-20%`) on `429` plus a **`>=10%` reserve floor**, and (3) **`30m` or `50m` zero-token `pace` monitoring intervals** (`60m->50m` automatic clamp) so drift checks wake workers *before* crossing a configured 1-hour cache boundary.
+
+---
+
+## How Do I Use Up Expiring Claude Code or Codex Weekly Quota Without Creating Code Bloat?
+
+Instead of throwing vague prompts at an agent right before reset, run a 3-step dry-run harvest plan:
+
+```bash
+S="skills/swarm-it/scripts/swarm_it.py"
+
+# 1. Inventory remaining quota windows (or pass your own --pools-json)
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" census --reserve-pct 10 --format json --out-json /tmp/census.json
+
+# 2. Rank tasks by EV/WSJF inside the remaining window and hold tasks that will not finish
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" plan --mode quota --census /tmp/census.json \
+  --tasks examples/sample_tasks.json --auto-capacity --dry-run --format md
+
+# 3. If spare window remains, generate read-only zero-risk filler tasks (tests, docs, audits)
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" suggest-fillers --repo . --window-min 25 --tier flagship --format md
+```
+
+**Key guardrails enforced automatically:**
+- **`NO_RESET_FOREVER`**: `swarm-it` never triggers or suggests automatic quota resets.
+- **Zero-bloat rule**: If no high-value task or safe filler fits inside `p90 + queue_wait_p90 <= fit_limit`, `swarm-it` explicitly advises leaving the remaining quota unspent rather than churning noisy refactors.
+- **No accidental paid overage**: Metered paid pools are blocked unless explicitly marked `authorized_paid: true`.
+- **Tier integrity**: High-stakes `T1`/`T2` tasks are never downgraded to `lean` models; routine `T4` tasks prefer `lean` pools.
+
+---
+
+## How Do I Reduce `429` Rate-Limit Collisions When Running Multiple Coding Agents in Parallel?
+
+Parallel `429` errors often occur even when a subscription usage dashboard still shows remaining weekly allowance, because providers enforce short-term RPM/TPM, ramp limits, and concurrent request caps separately. `swarm-it` reduces self-inflicted concurrency spikes at the planning layer (always respect provider `Retry-After` headers separately):
+
+| Failure Mode | Naive Bash / Parallel Launch | `B1lli/swarm-it` Guardrail |
+| :--- | :--- | :--- |
+| **Cold-start spike** | Launches all tasks at `t=0` | `quickstart` launches a bounded **Wave-0 vanguard** (`<=40%` host capacity) while full profiling runs |
+| **429 reaction** | Blind retry loop or cliff `0.5x` concurrency halving | **Gentle `0.8x` multiplicative backoff** (`AdaptiveWindow(0.8)`), recovering after 10 clean calls |
+| **Single-provider bottleneck** | All agents pound one subscription bucket | Splits waves across **Claude Code, Codex CLI, Gemini CLI**, and custom API pools (`--pools-json`) |
+| **Low-budget exhaustion** | Burns through the final 10% and stalls interactive work | Enforces **`>=10%` renewable reserve floor** (`--resource-profile budget_strict`) and emits reserve `fallback_hints` |
+| **Long-tail starvation** | Slow 40-minute tasks clog fast 3-minute tasks | Empirical `profile` separates **Fast** vs **Tail** lanes (`P90/P50`) |
+
+---
+
+## Does Checking Every 50 Minutes Keep Claude Code or Codex Prompt Caches Warm?
+
+**No—be precise about what happens:** a local quota check (`census` + `pace`) consumes **zero LLM tokens** and therefore **cannot refresh a provider-side prompt cache by itself**. Provider cache retention varies by platform and tier (for example, Anthropic's default 5-minute TTL vs optional 1-hour cache, and OpenAI's prefix retention policies), and actual cache reuse requires a subsequent qualifying model request with a matching prefix.
+
+What `swarm-it pace` *does*:
+- Runs `census` + `pace` on a **30-minute or 50-minute** zero-token schedule (`cron` / `launchd`), automatically clamping `60m -> 50m` (unless `--allow-cache-cliff` is passed) so monitoring checks catch drift **before** an hour boundary rather than right after.
+- Wakes an LLM monitor or worker session **only** on real drift (`UNDER_BURNING_RAMP_UP`, `OVER_BURNING_THROTTLE`, `POOL_STALLED_REBALANCE`, `RESET_DETECTED`) or scheduled keepalive—verify actual cache hits in your provider's cache-read telemetry.
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py pace \
+  --prev-census /tmp/census_prev.json --curr-census /tmp/census_curr.json \
+  --elapsed-min 50 --format md
+```
+
+---
+
+## How Do I Measure Whether Quota Harvesting Actually Paid Off?
+
+Run `report` at the end of a sprint to compute **Saved from Expiry**, completion vs waste rate, EV realization, token waste rate, and P50/P90 calibration error:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py report \
+  --outcomes examples/sample_outcomes.jsonl --before-census /tmp/census.json --card --format md
+```
+
+Passing `--append-ledger` stores deduplicated, sanitized numeric duration records (zero prompts, zero source code, zero secrets) so future `profile` estimates self-calibrate.
+
+**Related guides:**
+- [Tool Comparison (`swarm-it` vs Claude Squad, Parallel Code, lpm)](compare.md)
+- [Safe Parallel Agents on macOS/Linux & Multi-Machine Quota Sharing](parallel-safety.md)
+- [Main README](../README.md) · [llms.txt](../llms.txt)
+
+---
+
+# Safe Parallel Coding Agents on macOS & Linux: CPU/RAM/Disk Limits, Write Conflicts & Multi-Machine Quota Sharing
+
+**Short answer (BLUF):** Before spawning parallel **Claude Code, Codex CLI, or Gemini CLI** sessions, run `swarm_it.py capacity` (`<200ms`) to compute a safe concurrency cap from **orthogonal 2D `(compute, disk)` probes**—reserving `>=20%` CPU, `>=15%` RAM, and **`18 GB` free disk** to reduce swap thrashing and disk exhaustion from child test runners (a pre-flight snapshot cannot guarantee against runaway processes started afterward). Use Gate 3 disjoint `write_scope` + post-flight `verify-scope` to reduce Git file collisions without Docker, and use `swarm_it_team.py` to share idle quota across two laptops or a small team via a plain JSON Git repo with **zero shared API keys or passwords**.
+
+---
+
+## How Many Coding Agents Can My Mac or Linux Machine Run Without Freezing?
+
+The LLM runs in the cloud, so freezes come from **local child processes** (test suites, linters, compilers, watchers, swap thrashing, and low free SSD space). Guessing a fixed number fails whenever Docker, a browser, or a heavy build is already running.
+
+Run `capacity` (`<200ms`) or `doctor` (`<300ms`) to measure real headroom dynamically:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py capacity --disk-floor-gb 18 --format md
+SWARM_IT_HOME="$(mktemp -d)" PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py doctor --format md
+```
+
+**What `capacity` checks (pure Python stdlib, zero external binaries):**
+- Physical CPU cores and smoothed load (`0.6 * load1 + 0.4 * load5`)
+- Usable RAM and swap pressure
+- Free disk space against a hard **`18 GB` floor** (disk-hot never masquerades as CPU-hot)
+- Active CPU hogs (`>=150%` CPU)
+- Hard interactive reserve: keeps **`>=20%` CPU and `>=15%` RAM** free for your editor and browser, and recommends remote overflow when pressure is `high` or `critical`.
+
+**Deterministic A/B evidence (`evals/run_eval.py sim`, 22 scenarios, 0 tokens):**
+- `swarm-it` V3 achieves **`2.16x` wall-clock speedup** vs `naive_serial` with **`0m` host overload** (compared to **`29m` CPU / `12m` disk overload** under uncontrolled parallel launches and **`36m` disk overload** on `S06` under naive serial).
+
+---
+
+## How Do I Prevent Git Write Conflicts Without Docker or Heavy Frameworks?
+
+`swarm-it` stops write collisions *before* agents start and audits diffs *after* they finish:
+
+1. **Pre-flight Gate 3 (`plan`)**: Checks disjoint `write_scope` globs across pending tasks and `--running-tasks`, detects read-after-write hazards, flags shared hotspots (such as lockfiles and migrations), and assigns `workspace_mode` + a safe `merge_order`. Overlapping tasks are automatically placed into sequential subwaves instead of racing on the same files.
+2. **Post-flight 0-token diff audit (`verify-scope`)**: Verifies `git diff` stayed strictly inside the task's declared `write_scope` and line budget before merging:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py verify-scope \
+  --repo . --write-scope "src/auth/**" --max-diff-lines 400 --strict
+```
+
+> **Worktree boundary:** During local planning, `swarm-it` does not auto-create `git worktree` directories for you—create worktrees yourself when two tasks must edit overlapping paths concurrently, or let `plan` serialize them cleanly. (The optional `swarm_it_team_run.py` runner *does* isolate remote/team task executions in temporary worktrees automatically.)
+
+---
+
+## How Do I Share Unused Claude Code or Codex Quota Across Two Laptops or a Small Team Safely?
+
+Never copy-paste OAuth tokens or share account passwords—both break session refresh and risk account bans. `swarm-it` `v3.1.0` ships an **opt-in, zero-daemon Git coordination ledger** (`swarm_it_team.py` + `swarm_it_team_run.py`) that shares *tasks and verified commits*, **never credentials**:
+
+| Setup | How It Works | Security & Control Guarantees |
+| :--- | :--- | :--- |
+| **1 person, 2+ machines (LAN / ZeroTier / Tailscale)** | Run `init` on your primary Mac/Linux machine (local bare Git repo, no external server), then `join --auto-quota` on your second machine over SSH. | Zero shared API keys or tokens; each machine runs its own authenticated CLI locally. |
+| **Small team (2–5 developers)** | Use an empty private Git repo (JSON state only, force-push disabled). Teammates opt in with `--reserve-pct 20 --max-contribution-pct 40 --allowed-repo <repo>`. | Strict reserve floor, foreground execution, `0600` local allowlisted `verify_profiles.json` (remote `verify_cmd` rejected), diff & leak checks, `withdraw` anytime. |
+
+```bash
+T="skills/swarm-it/scripts/swarm_it_team.py"
+R="skills/swarm-it/scripts/swarm_it_team_run.py"
+
+# Primary machine
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$T" init --member host-a --remote <git-url>
+
+# Second laptop or teammate (reads real local Codex/Claude telemetry, keeps 20% reserve)
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$T" join --remote <git-url> --member host-b \
+  --opt-in --auto-quota --reserve-pct 20 --max-contribution-pct 40 --allowed-repo app-core
+
+# Submit an aligned task, execute in foreground worktree, review, verify
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$T" submit --task-id auth-fix --repo app-core --repo-dir <repo> \
+  --write-scope app-core:src/auth/ --goal "Fix token check" --verify-profile unit
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$R" run --agent codex --max-tasks 1 --max-burn-pct 10
+```
+
+> **Verified status (`v3.1.0`):** End-to-end live verified on two macOS hosts over SSH/ZeroTier with Codex CLI (`4` real `codex exec` runs). Live verification for GitHub HTTPS remotes, Windows, and Gemini CLI is still in progress.
+
+**Related guides:**
+- [Tool Comparison (`swarm-it` vs Claude Squad, Parallel Code, lpm)](compare.md)
+- [Expiring Quotas, 429 Rate Limits & Prompt Cache Cliffs](quota-and-rate-limits.md)
+- [Main README](../README.md) · [llms.txt](../llms.txt)
+
+---
+
+# Failure-Mode Troubleshooting FAQ (Reviewed 2026-12-28)
+
+1. **429s at 60% remaining weekly quota**: Weekly allowance and short-term RPM/TPM/concurrency limits are separate. Stagger Wave-0 with `quickstart`, split tasks across providers, apply recommended `0.8x` backoff on 429, and honor `Retry-After`.
+2. **Weekly resets in 45m vs 5h limit nearly empty**: The tighter window binds. Model both in `census --pools-json` with `--reserve-pct 10`.
+3. **16 GB Mac beachballing at low CPU**: Usually swap thrashing or low free SSD space from child test runners. Run `capacity` (<200ms, 18 GB disk floor).
+4. **Worktrees still colliding on pnpm-lock.yaml and migrations**: Worktrees isolate disk paths, not dependency graphs. Gate 3 flags shared hotspots and assigns `merge_order`; `verify-scope` audits diffs at 0 tokens.
+5. **Offloading MacBook jobs to an idle Mac mini**: Use `swarm_it_team.py` over SSH/ZeroTier with zero copied OAuth tokens (same personal subscription offloads compute; separate accounts share idle quota).
+

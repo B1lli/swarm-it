@@ -46,7 +46,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py census 
 # Copy into your agent (macOS / Linux):
 mkdir -p ~/.claude/skills        && cp -R skills/swarm-it ~/.claude/skills/        # Claude Code
 mkdir -p ~/.codex/skills         && cp -R skills/swarm-it ~/.codex/skills/         # Codex CLI
-mkdir -p ~/.gemini/config/skills && cp -R skills/swarm-it ~/.gemini/config/skills/ # Antigravity / Gemini CLI
+mkdir -p ~/.gemini/skills        && cp -R skills/swarm-it ~/.gemini/skills/        # Gemini CLI
+mkdir -p ~/.gemini/config/skills && cp -R skills/swarm-it ~/.gemini/config/skills/ # Antigravity
 ```
 
 > **What `doctor` touches**: zero network requests, zero prompt or credential contents read (boolean auth-file presence only). It only checks or creates writable XDG cache/data folders (`$XDG_CACHE_HOME/swarm-it`, `$XDG_DATA_HOME/swarm-it`), which you can redirect with `SWARM_IT_HOME`.

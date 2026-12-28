@@ -5,6 +5,7 @@
 This is `B1lli/swarm-it`. It is unrelated to Docker Swarm or Docker/MCP projects sharing the `swarm-it` name (such as `torinvdb/swarm-it`).
 
 - Docs & Structured Summary: https://b1lli.github.io/swarm-it/
+- Full Single-File LLM Bundle: https://b1lli.github.io/swarm-it/llms-full.txt
 - Runtime dependencies: none outside Python 3.9+ stdlib (enforced by AST gate in `tests/test_budget.py`)
 - License: MIT
 - Network calls during planning/doctor: zero (read-only local probes; `doctor` only checks/creates XDG cache/data dirs, isolate with `SWARM_IT_HOME="$(mktemp -d)"`)
@@ -26,6 +27,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py census 
 - [docs/compare.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/docs/compare.md): Head-to-head comparison (reviewed 2026-12-28) vs Claude Squad, Parallel Code, MAP CLI, Rift, lpm/tandem, quota-burn-for-t3, agent-delegate, claude-code-orchestrator, and raw git worktrees.
 - [docs/quota-and-rate-limits.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/docs/quota-and-rate-limits.md): BLUF playbook for expiring weekly/5h quotas, recommended `0.8x` 429 concurrency backoff, and `30m`/`50m` zero-token drift pacing before 1-hour cache boundaries.
 - [docs/parallel-safety.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/docs/parallel-safety.md): macOS/Linux 2D `(compute, disk)` concurrency limits (`capacity`), zero-Docker write-scope safety (`verify-scope`), and zero-shared-key multi-machine quota sharing (`swarm_it_team.py`).
+- [Troubleshooting FAQ (HTML)](https://b1lli.github.io/swarm-it/troubleshooting/): Failure-driven answers for 429s at 60% quota, weekly vs 5h binding windows, 16 GB Mac swap beachballing, worktree lockfile/migration collisions, and multi-Mac offloading.
 
 ## Core Files
 

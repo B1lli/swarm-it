@@ -6,10 +6,16 @@
   <title>B1lli/swarm-it — Zero-Dependency Python Scheduler for Parallel Claude Code, Codex CLI &amp; Gemini CLI</title>
   <meta name="description" content="Pure Python 3.9+ stdlib Agent Skill and CLI (MIT) to schedule parallel Claude Code, Codex CLI, and Gemini CLI tasks safely around expiring quotas, 429 rate limits, 30m/50m prompt cache pacing, CPU/RAM/disk floors, and git write conflicts.">
   <link rel="canonical" href="https://b1lli.github.io/swarm-it/">
+  <link rel="alternate" type="text/markdown" href="https://b1lli.github.io/swarm-it/llms.txt" title="LLM Summary (llms.txt)">
   <meta property="og:type" content="website">
   <meta property="og:title" content="B1lli/swarm-it — Parallel Scheduler for Claude Code, Codex CLI &amp; Gemini CLI">
-  <meta property="og:description" content="Zero-dependency Python 3.9+ stdlib planner and governor for expiring quotas, 429 backoff (0.8x), 30m/50m prompt cache pacing, 2D CPU/disk floors, and write-scope safety.">
+  <meta property="og:description" content="Zero-dependency Python 3.9+ stdlib planner and governor for expiring quotas, 429 backoff (0.8x), 30m/50m drift pacing, 2D CPU/disk floors, and write-scope safety.">
   <meta property="og:url" content="https://b1lli.github.io/swarm-it/">
+  <meta property="og:image" content="https://github.com/B1lli/swarm-it/releases/download/v3.0.1/github_social_preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="B1lli/swarm-it — Zero-Dependency Python Scheduler for Parallel Coding Agents">
+  <meta name="twitter:description" content="Rank expiring Codex/Claude/Gemini tasks by EV/WSJF with 2D CPU/disk floors, write-scope safety, 0.8x 429 backoff, and zero-shared-key team sharing.">
+  <meta name="twitter:image" content="https://github.com/B1lli/swarm-it/releases/download/v3.0.1/github_social_preview.png">
   <style>
     :root { --bg:#0d1117; --card:#161b22; --border:#30363d; --fg:#e6edf3; --muted:#8b949e; --accent:#58a6ff; --ok:#3fb950; }
     * { box-sizing: border-box; }
@@ -46,6 +52,13 @@
         "runtimePlatform": "Python 3.9+ standard library (zero third-party dependencies)",
         "license": "https://opensource.org/licenses/MIT",
         "softwareVersion": "3.1.0",
+        "datePublished": "2026-12-25",
+        "dateModified": "2026-12-28",
+        "author": {
+          "@type": "Person",
+          "name": "B1lli",
+          "url": "https://github.com/B1lli"
+        },
         "codeRepository": "https://github.com/B1lli/swarm-it",
         "url": "https://b1lli.github.io/swarm-it/",
         "description": "Zero-dependency Python 3.9+ stdlib Agent Skill and CLI that schedules parallel Claude Code, Codex CLI, and Gemini CLI runs safely around expiring quotas, 429 rate limits, 30m/50m prompt cache pacing, 2D CPU/RAM/disk floors, and git write-scope conflicts.",
@@ -115,10 +128,12 @@
 
   <div class="cta-row">
     <a class="btn primary" href="https://github.com/B1lli/swarm-it">View on GitHub (B1lli/swarm-it)</a>
-    <a class="btn" href="https://github.com/B1lli/swarm-it/blob/main/docs/compare.md">VS Comparison Guide</a>
-    <a class="btn" href="https://github.com/B1lli/swarm-it/blob/main/docs/quota-and-rate-limits.md">Quota, 429 &amp; Cache Guide</a>
-    <a class="btn" href="https://github.com/B1lli/swarm-it/blob/main/docs/parallel-safety.md">Mac/Linux Safety &amp; Team Sharing</a>
+    <a class="btn" href="compare/">VS Comparison Matrix</a>
+    <a class="btn" href="quota-429-cache/">Expiring Quota, 429 &amp; Cache</a>
+    <a class="btn" href="parallel-safety/">Mac/Linux Safety &amp; Team Sharing</a>
+    <a class="btn" href="troubleshooting/">Failure-Mode Troubleshooting FAQ</a>
     <a class="btn" href="llms.txt">llms.txt</a>
+    <a class="btn" href="llms-full.txt">llms-full.txt</a>
   </div>
 
   <h2>10-Second Install &amp; Zero-Trust Offline Audit</h2>

@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Safe Parallel Coding Agents on macOS &amp; Linux: CPU/Disk Limits, Write Conflicts &amp; Multi-Machine Quota Sharing</title>
+  <meta name="description" content="Measure real macOS/Linux 2D compute and disk headroom in <200ms, reduce git write conflicts without Docker, and share idle Codex/Claude quota across two laptops with zero shared API keys.">
+  <link rel="canonical" href="https://b1lli.github.io/swarm-it/parallel-safety/">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Safe Parallel Agents on macOS &amp; Linux + Multi-Machine Quota Sharing">
+  <meta property="og:description" content="2D (compute, disk) host guardrails, pre-flight disjoint write_scope + 0-token verify-scope, and opt-in JSON Git team quota sharing (v3.1.0).">
+  <meta property="og:url" content="https://b1lli.github.io/swarm-it/parallel-safety/">
+  <meta property="og:image" content="https://github.com/B1lli/swarm-it/releases/download/v3.0.1/github_social_preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <style>
+    :root { --bg:#0d1117; --card:#161b22; --border:#30363d; --fg:#e6edf3; --muted:#8b949e; --accent:#58a6ff; --ok:#3fb950; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--fg); line-height:1.6; }
+    main { max-width:960px; margin:0 auto; padding:2rem 1.25rem 4rem; }
+    a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
+    .bluf { background:var(--card); border:1px solid var(--border); border-left:4px solid var(--ok); padding:1rem 1.25rem; border-radius:6px; margin:1rem 0; }
+    pre { background:var(--card); border:1px solid var(--border); padding:1rem; border-radius:6px; overflow-x:auto; font-size:0.88rem; }
+    code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:0.9em; }
+    nav { margin-bottom:1.5rem; font-size:0.92rem; color:var(--muted); }
+  </style>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "Safe Parallel Coding Agents on macOS & Linux: CPU/Disk Limits, Write Conflicts & Multi-Machine Quota Sharing",
+    "datePublished": "2026-12-28",
+    "dateModified": "2026-12-28",
+    "author": {"@type": "Person", "name": "B1lli", "url": "https://github.com/B1lli"},
+    "url": "https://b1lli.github.io/swarm-it/parallel-safety/"
+  }
+  </script>
+</head>
+<body>
+<main>
+  <nav><a href="../">&larr; swarm-it Hub</a> · <a href="../compare/">VS Comparison</a> · <a href="../quota-429-cache/">Quota &amp; 429s</a> · <a href="../troubleshooting/">Troubleshooting</a> · <a href="https://github.com/B1lli/swarm-it/blob/main/docs/parallel-safety.md">Markdown Source</a></nav>
+  <h1>Safe Parallel Coding Agents on macOS &amp; Linux + Multi-Machine Quota Sharing</h1>
+  <div class="bluf">
+    <strong>Short Answer (BLUF):</strong> Run <code>swarm_it.py capacity</code> (<code>&lt;200ms</code>) to compute safe local concurrency from orthogonal 2D <code>(compute, disk)</code> probes reserving <code>&ge;20%</code> CPU, <code>&ge;15%</code> RAM, and <code>18 GB</code> free disk. Use Gate 3 disjoint <code>write_scope</code> + 0-token <code>verify-scope</code> to catch file/hotspot collisions without Docker, and use <code>swarm_it_team.py</code> (<code>v3.1.0</code>) to share idle quota across two laptops or a small team via a plain JSON Git repo with zero shared API keys.
+  </div>
+
+  <h2>How Many Agents Can My Mac Run?</h2>
+  <p>Freezes rarely come from the CLI itself—they come from child test runners, compilers, swap thrashing on 16 GB unified memory, and low SSD free space. Run <code>capacity</code> before launching a wave (note: a pre-flight snapshot reduces overload risk but cannot guarantee against runaway processes started afterward):</p>
+  <pre><code>PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py capacity --disk-floor-gb 18 --format md
+PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py verify-scope --repo . --write-scope "src/auth/**" --strict</code></pre>
+
+  <h2>Share Idle Quota Across Two Laptops or a Small Team (Zero Shared Keys)</h2>
+  <p>Never copy OAuth tokens or share passwords between machines. <code>swarm_it_team.py</code> + <code>swarm_it_team_run.py</code> coordinate tasks and verified commits in a plain JSON Git repo while each machine runs its own authenticated CLI locally in temporary worktrees, enforces its own <code>--reserve-pct</code> floor, verifies against local <code>0600</code> allowlisted <code>verify_profiles.json</code>, and can <code>withdraw</code> anytime.</p>
+  <p><strong>Verified boundary:</strong> 4 real <code>codex exec</code> runs verified live across two macOS hosts over SSH/ZeroTier. GitHub HTTPS remotes, Windows team runs, and Gemini CLI live team execution are still pending verification.</p>
+</main>
+</body>
+</html>

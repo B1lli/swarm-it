@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Expiring Quotas, 429 Rate Limits &amp; 1-Hour Prompt Cache Boundaries — B1lli/swarm-it</title>
+  <meta name="description" content="Practical playbook for harvesting expiring Claude Code and Codex CLI weekly/5h quotas, reducing parallel 429 collisions (0.8x backoff), and using 30m/50m drift checks before 1-hour cache boundaries.">
+  <link rel="canonical" href="https://b1lli.github.io/swarm-it/quota-429-cache/">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Expiring Quotas, 429 Rate Limits &amp; Prompt Cache Boundaries (Claude Code, Codex CLI)">
+  <meta property="og:description" content="How to rank expiring quota tasks by EV/WSJF, apply 0.8x concurrency backoff on 429s, and schedule 30m/50m zero-token drift pacing.">
+  <meta property="og:url" content="https://b1lli.github.io/swarm-it/quota-429-cache/">
+  <meta property="og:image" content="https://github.com/B1lli/swarm-it/releases/download/v3.0.1/github_social_preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <style>
+    :root { --bg:#0d1117; --card:#161b22; --border:#30363d; --fg:#e6edf3; --muted:#8b949e; --accent:#58a6ff; --ok:#3fb950; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--fg); line-height:1.6; }
+    main { max-width:960px; margin:0 auto; padding:2rem 1.25rem 4rem; }
+    a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
+    .bluf { background:var(--card); border:1px solid var(--border); border-left:4px solid var(--ok); padding:1rem 1.25rem; border-radius:6px; margin:1rem 0; }
+    pre { background:var(--card); border:1px solid var(--border); padding:1rem; border-radius:6px; overflow-x:auto; font-size:0.88rem; }
+    code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:0.9em; }
+    nav { margin-bottom:1.5rem; font-size:0.92rem; color:var(--muted); }
+  </style>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "Expiring Quotas, 429 Rate Limits & 1-Hour Prompt Cache Boundaries",
+    "datePublished": "2026-12-28",
+    "dateModified": "2026-12-28",
+    "author": {"@type": "Person", "name": "B1lli", "url": "https://github.com/B1lli"},
+    "url": "https://b1lli.github.io/swarm-it/quota-429-cache/"
+  }
+  </script>
+</head>
+<body>
+<main>
+  <nav><a href="../">&larr; swarm-it Hub</a> · <a href="../compare/">VS Comparison</a> · <a href="../parallel-safety/">Parallel Safety</a> · <a href="../troubleshooting/">Troubleshooting</a> · <a href="https://github.com/B1lli/swarm-it/blob/main/docs/quota-and-rate-limits.md">Markdown Source</a></nav>
+  <h1>Expiring Quotas, 429 Rate Limits &amp; 1-Hour Prompt Cache Boundaries</h1>
+  <div class="bluf">
+    <strong>Short Answer (BLUF):</strong> Run <code>swarm_it.py census</code> + <code>plan --mode quota --auto-capacity --dry-run</code> to rank tasks by EV/WSJF before reset, hold tasks that will not finish in time, and use <code>suggest-fillers</code> for stop-anytime tests or docs (leaving quota unspent when nothing high-value fits). On <code>429</code>, reduce concurrency by <code>20%</code> (<code>0.8x</code>) and respect provider <code>Retry-After</code> separately. Schedule zero-token <code>pace</code> checks at <code>30m</code> or <code>50m</code> to catch drift before an hour boundary.
+  </div>
+
+  <h2>3-Command Dry-Run Expiring Quota Harvest</h2>
+  <pre><code>S="skills/swarm-it/scripts/swarm_it.py"
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" census --reserve-pct 10 --format json --out-json /tmp/census.json
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" plan --mode quota --census /tmp/census.json --tasks examples/sample_tasks.json --auto-capacity --dry-run --format md
+PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" suggest-fillers --repo . --window-min 25 --tier flagship --format md</code></pre>
+
+  <h2>Does Checking Every 50 Minutes Keep Prompt Caches Warm?</h2>
+  <p><strong>No by itself:</strong> a zero-token local <code>pace</code> check consumes zero LLM tokens and cannot refresh a provider-side prompt cache on its own. Provider cache retention depends on tier and configuration (e.g., default 5-minute vs optional 1-hour retention on Anthropic, and OpenAI prefix retention policies), and actual cache reuse requires a subsequent qualifying model request with a matching prefix. <code>pace</code> clamps <code>60m &rarr; 50m</code> so drift checks fire <em>before</em> an hour boundary and wake workers when needed—always verify hits in provider cache-read telemetry.</p>
+
+  <h2>Why Parallel 429s Happen Even With 60% Weekly Quota Remaining</h2>
+  <p>Weekly subscription allowance and short-term RPM/TPM/concurrency buckets are enforced independently. Launching 4–10 agents simultaneously spikes initial context reads and causes synchronized retry storms. <code>swarm-it</code> staggers Wave-0 startup (<code>quickstart</code> &le;40% host capacity), splits waves across Claude Code, Codex CLI, and Gemini CLI, enforces a <code>&ge;10%</code> renewable reserve floor, and recommends gentle <code>0.8x</code> concurrency backoff on <code>429</code> instead of <code>0.5x</code> halving.</p>
+</main>
+</body>
+</html>

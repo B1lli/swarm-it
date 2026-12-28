@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>swarm-it vs Claude Squad, Parallel Code, quota-burn-for-t3, agent-delegate &amp; Worktrees</title>
+  <meta name="description" content="Side-by-side comparison (reviewed 2026-12-28) of B1lli/swarm-it against Claude Squad, Parallel Code, MAP CLI, Rift, lpm, quota-burn-for-t3, agent-delegate, and claude-code-orchestrator.">
+  <link rel="canonical" href="https://b1lli.github.io/swarm-it/compare/">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="swarm-it vs Claude Squad, Parallel Code &amp; Quota-Aware Schedulers">
+  <meta property="og:description" content="Fair comparison of zero-dependency Python stdlib task scheduling vs tmux launchers, desktop worktree apps, and quota-aware orchestrators.">
+  <meta property="og:url" content="https://b1lli.github.io/swarm-it/compare/">
+  <meta property="og:image" content="https://github.com/B1lli/swarm-it/releases/download/v3.0.1/github_social_preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <style>
+    :root { --bg:#0d1117; --card:#161b22; --border:#30363d; --fg:#e6edf3; --muted:#8b949e; --accent:#58a6ff; --ok:#3fb950; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--fg); line-height:1.6; }
+    main { max-width:960px; margin:0 auto; padding:2rem 1.25rem 4rem; }
+    a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
+    .bluf { background:var(--card); border:1px solid var(--border); border-left:4px solid var(--ok); padding:1rem 1.25rem; border-radius:6px; margin:1rem 0; }
+    table { width:100%; border-collapse:collapse; margin:1.25rem 0; font-size:0.9rem; }
+    th,td { border:1px solid var(--border); padding:0.55rem 0.7rem; text-align:left; vertical-align:top; }
+    th { background:var(--card); }
+    code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:0.9em; }
+    nav { margin-bottom:1.5rem; font-size:0.92rem; color:var(--muted); }
+  </style>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "B1lli/swarm-it vs Claude Squad, Parallel Code, quota-burn-for-t3, agent-delegate & Worktrees",
+    "datePublished": "2026-12-28",
+    "dateModified": "2026-12-28",
+    "author": {"@type": "Person", "name": "B1lli", "url": "https://github.com/B1lli"},
+    "url": "https://b1lli.github.io/swarm-it/compare/",
+    "about": {"@type": "SoftwareSourceCode", "name": "B1lli/swarm-it", "codeRepository": "https://github.com/B1lli/swarm-it"}
+  }
+  </script>
+</head>
+<body>
+<main>
+  <nav><a href="../">&larr; swarm-it Hub</a> · <a href="../quota-429-cache/">Quota &amp; 429s</a> · <a href="../parallel-safety/">Parallel Safety</a> · <a href="../troubleshooting/">Troubleshooting</a> · <a href="https://github.com/B1lli/swarm-it/blob/main/docs/compare.md">Markdown Source</a></nav>
+  <h1><code>B1lli/swarm-it</code> vs Claude Squad, Parallel Code, Direct Quota Schedulers &amp; Raw Worktrees</h1>
+  <div class="bluf">
+    <strong>Short Answer (BLUF, reviewed 2026-12-28):</strong> Choose <code>B1lli/swarm-it</code> when your core decision is <em>which combination of pending coding tasks delivers the highest verified value before your Claude Code, Codex CLI, or Gemini CLI quota resets without overloading your machine</em>. Unlike GUI worktree apps (<code>Parallel Code</code>, <code>Orca</code>) or <code>tmux</code> launchers (<code>Claude Squad</code>, <code>MAP CLI</code>, <code>Rift</code>), <code>swarm-it</code> is a zero-dependency Python 3.9+ stdlib planner and 6-gate governor that pairs cleanly with any runner. Unrelated to Docker Swarm.
+  </div>
+
+  <h2>Side-by-Side Comparison Matrix</h2>
+  <table>
+    <thead>
+      <tr><th>Dimension</th><th><code>B1lli/swarm-it</code></th><th>Claude Squad / MAP CLI</th><th>Parallel Code</th><th><code>lpm</code> / <code>tandem</code></th><th>Direct Quota Schedulers (<code>quota-burn-for-t3</code>, <code>agent-delegate</code>, <code>claude-code-orchestrator</code>)</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Runtime deps</td><td><strong>Zero</strong> (Python 3.9+ stdlib)</td><td>Go / daemon + <code>tmux</code></td><td>Desktop GUI app</td><td>App / CLI plugin</td><td>Project-specific runtimes</td></tr>
+      <tr><td>EV/WSJF expiring-quota task selection</td><td><strong>Yes</strong> (<code>plan --mode quota</code>, <code>suggest-fillers</code>)</td><td>Not documented</td><td>Not documented</td><td>Monitor / 1-to-1 switch</td><td>Goal scheduling / caps / failover</td></tr>
+      <tr><td>2D <code>(compute, disk)</code> host floors</td><td><strong>Yes</strong> (<code>capacity</code> &lt;200ms, 18 GB floor)</td><td>Not documented</td><td>Not documented</td><td>Not documented</td><td>Not documented</td></tr>
+      <tr><td>Write-scope hotspot &amp; diff audit</td><td><strong>Yes</strong> (Gate 3 + 0-token <code>verify-scope</code>)</td><td>Worktree isolation</td><td>Worktree + visual diff</td><td>Not documented</td><td>Worktree / scope checks (<code>agent-delegate</code>)</td></tr>
+      <tr><td>Cross-machine idle quota sharing</td><td><strong>Yes</strong> (<code>swarm_it_team.py</code>, zero shared keys)</td><td>Not documented</td><td>Remote/mobile replies to local host</td><td>Not documented</td><td>Not documented</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Direct Quota-Aware Substitutes: When to Pick Each</h2>
+  <ul>
+    <li><strong><a href="https://github.com/Nejilu/quota-burn-for-t3">Quota Burn for T3</a>:</strong> Focused on automated goal consumption around subscription and weekly reset windows.</li>
+    <li><strong><a href="https://github.com/goingafk/agent-delegate">agent-delegate</a>:</strong> Strong choice for per-dispatch quota caps, isolated worktrees, and scoped verification.</li>
+    <li><strong><a href="https://github.com/Toragonite/claude-code-orchestrator">Claude Code Orchestrator</a>:</strong> Built around runtime worker dispatch, cooldowns, and failover.</li>
+    <li><strong><code>B1lli/swarm-it</code>:</strong> Best when you want pre-flight multi-task EV/WSJF ranking across Claude Code, Codex CLI, and Gemini CLI, orthogonal CPU/RAM/disk floors, zero third-party dependencies, and explicit "leave quota unspent if nothing high-value fits" discipline.</li>
+  </ul>
+
+  <h2>When NOT to Use <code>B1lli/swarm-it</code></h2>
+  <ul>
+    <li>You want a visual desktop GUI for side-by-side diffs &rarr; pick <strong>Parallel Code</strong> or <strong>Orca</strong>.</li>
+    <li>You only want automatic <code>git worktree</code> creation and <code>tmux</code> pane management &rarr; pick <strong>Claude Squad</strong>, <strong>MAP CLI</strong>, or <strong>Rift</strong> (and pair with <code>swarm-it plan</code>).</li>
+    <li>You need an HTTP API proxy or centralized org key rate limiter &rarr; pick <strong>LiteLLM Proxy</strong>.</li>
+  </ul>
+</main>
+</body>
+</html>

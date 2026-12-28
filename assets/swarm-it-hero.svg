@@ -83,7 +83,7 @@
     <rect x="164" y="10" width="214" height="24" rx="12"
       fill="#1E293B" stroke="#334155" stroke-width="1"/>
     <text x="271" y="26.5" class="mono" font-size="11.5" font-weight="600"
-      fill="#94A3B8" text-anchor="middle">v3.0.1 · stdlib · 0 deps</text>
+      fill="#94A3B8" text-anchor="middle">v3.1.0 · stdlib · 0 deps</text>
 
     <text x="1136" y="28" class="sans" font-size="15.5" font-weight="600"
       fill="#CBD5E1" text-anchor="end"
@@ -340,29 +340,29 @@
       <rect x="0" y="0" width="160" height="40" rx="8"
         fill="#062825" stroke="#14B8A6" stroke-opacity="0.65" stroke-width="1"/>
       <text x="12" y="16" class="sans" font-size="9.5" font-weight="700"
-        fill="#5EEAD4" letter-spacing="0.5">SIM SPEEDUP</text>
+        fill="#5EEAD4" letter-spacing="0.5">E2E SPEEDUP (n=1)</text>
       <text x="12" y="32" class="mono" font-size="12.5" font-weight="700"
-        fill="#CCFBF1">2.16x vs serial</text>
+        fill="#CCFBF1">3.43x vs serial</text>
 
       <!-- SLOT:LIVE_AB_CONFLICTS -->
       <rect x="174" y="0" width="160" height="40" rx="8"
         fill="#062825" stroke="#14B8A6" stroke-opacity="0.65" stroke-width="1"/>
       <text x="186" y="16" class="sans" font-size="9.5" font-weight="700"
-        fill="#5EEAD4" letter-spacing="0.5">OUT OF SCOPE</text>
+        fill="#5EEAD4" letter-spacing="0.5">VS BLIND + REWORK</text>
       <text x="186" y="32" class="mono" font-size="12.5" font-weight="700"
-        fill="#CCFBF1">0 collisions</text>
+        fill="#CCFBF1">72s vs 103s</text>
 
       <!-- SLOT:LIVE_AB_COST -->
       <rect x="348" y="0" width="160" height="40" rx="8"
         fill="#072235" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1"/>
       <text x="360" y="16" class="sans" font-size="9.5" font-weight="700"
-        fill="#7DD3FC" letter-spacing="0.5">COST VS BARE</text>
+        fill="#7DD3FC" letter-spacing="0.5">CONFLICTS · TESTS</text>
       <text x="360" y="32" class="mono" font-size="12.5" font-weight="700"
-        fill="#E0F2FE">-39% vs bare</text>
+        fill="#E0F2FE">0 · 18/18 PASS</text>
     </g>
   </g>
 
-  <!-- Bottom Verified Evidence Bar (1-min swap slots for live A/B bench) -->
+  <!-- Bottom Verified Evidence Bar (n=1 real-repo E2E + eval_sim / live_mini) -->
   <g transform="translate(32, 512)">
     <rect x="0" y="0" width="1136" height="82" rx="12"
       fill="#0F172A" stroke="#1E293B" stroke-width="1.5"/>
@@ -372,38 +372,38 @@
 
     <!-- SLOT:BAR_SPEEDUP -->
     <text x="142" y="38" class="sans" font-size="27" font-weight="800"
-      fill="#2DD4BF" text-anchor="middle">2.16x</text>
+      fill="#2DD4BF" text-anchor="middle">3.43x</text>
     <text x="142" y="57" class="sans" font-size="12" font-weight="600"
-      fill="#E2E8F0" text-anchor="middle">Sim speedup vs serial</text>
+      fill="#E2E8F0" text-anchor="middle">E2E speedup vs serial</text>
     <text x="142" y="72" class="mono" font-size="9.8"
-      fill="#64748B" text-anchor="middle">eval_sim · 16/17 wins</text>
+      fill="#64748B" text-anchor="middle">72.0s vs 246.8s · n=1, 6 tasks</text>
 
     <!-- SLOT:BAR_COLLISIONS -->
     <text x="426" y="38" class="sans" font-size="27" font-weight="800"
-      fill="#34D399" text-anchor="middle">0</text>
+      fill="#34D399" text-anchor="middle">-29.8%</text>
     <text x="426" y="57" class="sans" font-size="12" font-weight="600"
-      fill="#E2E8F0" text-anchor="middle">Collisions &amp; host overload</text>
+      fill="#E2E8F0" text-anchor="middle">Faster than blind + rework</text>
     <text x="426" y="72" class="mono" font-size="9.8"
-      fill="#64748B" text-anchor="middle">vs 29m CPU / 12m disk</text>
+      fill="#64748B" text-anchor="middle">72.0s vs 102.5s · -7.6% gross</text>
 
     <!-- SLOT:BAR_COST -->
     <text x="710" y="38" class="sans" font-size="27" font-weight="800"
-      fill="#38BDF8" text-anchor="middle">-39%</text>
+      fill="#38BDF8" text-anchor="middle">18/18</text>
     <text x="710" y="57" class="sans" font-size="12" font-weight="600"
-      fill="#E2E8F0" text-anchor="middle">Cost vs bare run (no Skill)</text>
+      fill="#E2E8F0" text-anchor="middle">Hidden tests · 0 conflicts</text>
     <text x="710" y="72" class="mono" font-size="9.8"
-      fill="#64748B" text-anchor="middle">live_mini · $0.035 vs $0.057</text>
+      fill="#64748B" text-anchor="middle">blind r1: 3 hunks, 15/18 FAIL</text>
 
     <!-- SLOT:BAR_PASS -->
     <text x="994" y="38" class="sans" font-size="27" font-weight="800"
-      fill="#FBBF24" text-anchor="middle">100%</text>
+      fill="#FBBF24" text-anchor="middle">-39%</text>
     <text x="994" y="57" class="sans" font-size="12" font-weight="600"
-      fill="#E2E8F0" text-anchor="middle">V3 assertion pass rate</text>
+      fill="#E2E8F0" text-anchor="middle">Cost vs bare run (no Skill)</text>
     <text x="994" y="72" class="mono" font-size="9.8"
-      fill="#64748B" text-anchor="middle">0 vetoes · 22 scenarios</text>
+      fill="#64748B" text-anchor="middle">live_mini · eval_sim: 2.16x</text>
   </g>
 
   <!-- Footer Attribution -->
-  <text x="600" y="615" class="mono" font-size="10.8" fill="#64748B" text-anchor="middle"
-    >Reproduce offline (~1s, 0 tokens): python3 -B evals/run_eval.py sim · Pure Python 3.9+ stdlib · MIT</text>
+  <text x="600" y="615" class="mono" font-size="10.4" fill="#64748B" text-anchor="middle"
+    >Real-repo A/B (n=1, 6 tasks, unified agent) · eval_sim 0-tok: 2.16x, 100% pass · stdlib · MIT</text>
 </svg>

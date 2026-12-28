@@ -9,7 +9,7 @@ Stop parallel coding agents from colliding on files, triggering 429 storms, or w
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [Compare](docs/compare.md) · [Web](https://b1lli.github.io/swarm-it/)
 
-![Without vs With swarm-it: avoid file conflicts and 429s (2.16x sim speedup, 0 collisions)](assets/swarm-it-hero.svg)
+![Without vs With swarm-it: 3.43x E2E vs serial, -29.8% vs blind+rework, 0 conflicts (n=1)](assets/swarm-it-hero.svg)
 
 ```bash
 # 10s read-only check (swap ~/.claude for ~/.codex or ~/.gemini)
@@ -17,15 +17,15 @@ npx skills add B1lli/swarm-it
 PYTHONDONTWRITEBYTECODE=1 python3 -B ~/.claude/skills/swarm-it/scripts/swarm_it.py capacity --format md
 ```
 
-| Metric | Result | Baseline / Scope (`eval_sim` 22 scenarios / `live_mini` 5 packs, `n=2`) |
+| Metric | Result | Verified Scope (`n=1` 6-task repo A/B + `eval_sim` / `live_mini`) |
 | :--- | :---: | :--- |
-| Wall-clock speedup | **`2.16x`** | vs `naive_serial` (`16/17` wins; raw vs blind parallel is `0.70x`*) |
-| Collisions & overload | **`0`** | vs `29m` CPU / `12m` disk overload (`naive_uncontrolled_parallel`) |
-| Run cost (`Ultra-Lean`) | **`-39%`** | `$0.035` vs `$0.057` bare run (`SKILL.md` tax `-84%`) |
-| Assertion pass rate | **`100.0%`** | V3 (`0` vetoes) vs `93.2%` serial / `90.2%` blind parallel |
+| E2E vs serial | **`3.43x`** | `72.0s` vs `246.8s` (`ledgerkit`, `n=1`, `6` tasks; `eval_sim`: `2.16x`) |
+| E2E vs blind+rework | **`-29.8%`** | `72.0s` vs `102.5s` (`-7.6%` gross tok; pre-fix `swarm-it`: `105.4s`) |
+| Conflicts / hidden tests | **`0` / `18/18`** | blind r1 hit `3` hunks (`15/18 FAIL`, `56/56` fake-green repo tests) |
+| Run cost (`Ultra-Lean`) | **`-39%`** | `$0.035` vs `$0.057` bare run (`live_mini`, 5 packs, `n=2`, `-84%` tax) |
 
 Platform: **macOS verified | Linux CI | Windows/WSL beta**. Pure Python 3.9+ stdlib, zero deps, MIT.
-*\*Blind parallel ignores CPU/disk safety floors (`EFFECT_FLOOR_BREACH`). Live real-repo A/B bench is pending.*
+*\*E2E: n=1, 6-task Python repo, unified agent (no 429/OOM). eval_sim: 0.70x vs unguarded parallel.*
 
 ---
 
@@ -88,7 +88,27 @@ Verified locally on deterministic virtual scenarios (no cherry-picking, no hidde
 > `PYTHONDONTWRITEBYTECODE=1 python3 -B evals/run_eval.py sim` · `evals/run_eval.py meta` (**10/10** sabotage mutants killed).
 > Raw M01 speedup vs `naive_uncontrolled_parallel` is `0.70x` because that baseline ignores host CPU/disk safety floors (`EFFECT_FLOOR_BREACH` disclosure kept visible in the scorecard).
 
-### Self-Ablation Proof (`v3.0.1` · `SKILL.md`: `9.8 KB → 3.2 KB → 1.76 KB`)
+### Real-Repo End-to-End A/B (`ledgerkit`, `v3.1.0`, `n=1`, 6 Tasks)
+
+Same base commit, task briefs, tool permissions, real `git worktree` + `git merge`, and 18 external hidden contract tests
+using a unified zero-history coding agent (`n=1`, no injected 429/OOM/crash faults):
+
+| Arm | Runs | First-Pass Merged | Conflicts | Hidden Tests | Wall Clock | Gross Tokens |
+| :--- | :---: | :---: | :---: | :---: | ---: | ---: |
+| A: Serial (no `swarm-it`) | 6 | `6/6` | `0` | `18/18 OK` | `246.8s` | `1,447,221` |
+| B: Blind parallel (r1) | 6 | `5/6` | `1` (`3` hunks) | **`15/18 FAIL`** | `62.6s` | `1,157,285` |
+| B: Blind parallel (+ rework) | 7 | `6/6` | `1` (resolved) | `18/18 OK` | `102.5s` | `1,384,150` |
+| C: Pre-fix `swarm-it` (barrier) | 6 | `6/6` | `0` | `18/18 OK` | `105.4s` | `1,409,956` |
+| **C2: `swarm-it` `06fd88f` (`serialized_after`)** | **6** | **`6/6`** | **`0`** | **`18/18 OK`** | **`72.0s`** | **`1,279,152`** |
+
+> **Key findings & limits**: C2 finished **`3.43x` faster than serial**, **`-29.8%` vs blind+rework** (`-7.6%` gross
+> tokens), and **`-31.7%` vs pre-fix `swarm-it`** after fixing `serialized_after` conflict release, `router.py` hotspot
+> detection, and `render_plan_md` notes (`06fd88f`). In blind r1, all `56` repo unit tests passed falsely while hidden
+> contract tests failed on the dropped `T2` task. Execution order was `B -> C -> A -> C2` (B ran first on a cooler prompt
+> cache), so gross tokens are reported instead of uncached cost deltas. External `codex`/`claude` CLI subprocesses and
+> multi-trial `p`-values are not claimed here.
+
+### Self-Ablation Proof (`v3.0.1` · `SKILL.md`: `9.8 KB → 3.2 KB → 1.79 KB`)
 
 Measured on `evals/live_mini/` (5 packs, `n=2`, zero-tool isolated runs):
 

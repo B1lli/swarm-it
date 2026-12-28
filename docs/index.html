@@ -120,7 +120,7 @@
 </head>
 <body>
 <main>
-  <p class="muted">MIT Open Source · Pure Python 3.9+ Stdlib · Zero Dependencies · Agent Skill (1.76 KB) &amp; CLI</p>
+  <p class="muted">MIT Open Source · Pure Python 3.9+ Stdlib · Zero Dependencies · Agent Skill (1.79 KB) &amp; CLI</p>
   <h1><code>B1lli/swarm-it</code>: Safe Parallel Scheduling for Claude Code, Codex CLI &amp; Gemini CLI</h1>
 
   <div class="bluf">
@@ -209,7 +209,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B evals/run_eval.py sim</code></pre>
   <ul>
     <li><strong>Deterministic scheduling simulation (<code>evals/run_eval.py sim</code>, 0 API tokens):</strong> 22 virtual scenarios: <code>100.0%</code> scenario assertion pass rate, <strong>2.16x speedup + 1.09x ROI</strong> vs <code>naive_serial</code>, and <code>0m</code> simulated host overload (vs <code>29m</code> CPU / <code>12m</code> disk overload under uncontrolled parallel). <em>Disclosure:</em> raw speed vs unrestricted parallel execution was <strong>0.70x</strong> because that baseline ignores CPU/disk safety floors.</li>
     <li><strong>Live multi-machine execution (<code>v3.1.0</code>):</strong> 4 real <code>codex exec</code> runs verified end-to-end across two macOS hosts over SSH/ZeroTier with zero shared API keys.</li>
-    <li><strong>Skill-size ablation (<code>evals/live_mini/</code>):</strong> 5 task packs, <code>n=2</code>, isolated zero-tool runs; shipped ultra-lean <code>SKILL.md</code> (<code>1.76 KB</code>) reduced skill input tax by 84% vs legacy <code>9.8 KB</code> and showed 39% lower total run cost vs bare no-skill runs on that pack set.</li>
+    <li><strong>Real-repo end-to-end A/B (<code>ledgerkit</code>, <code>06fd88f</code> / <code>v3.1.0</code>, <code>n=1</code>, 6 tasks):</strong> unified zero-history coding agent with real <code>git worktree</code> + <code>git merge</code> and 18 hidden contract tests. Post-fix <code>swarm-it</code> (<code>serialized_after</code> + <code>router.py</code> hotspot fix) finished in <strong><code>72.0s</code></strong> with <code>0</code> conflicts and <strong><code>18/18</code></strong> hidden tests passing: <strong><code>3.43x</code></strong> faster than serial (<code>246.8s</code>), <strong><code>-29.8%</code></strong> faster than blind parallel + rework (<code>102.5s</code>; round 1 hit 3 conflict hunks, <code>15/18 FAIL</code>, and <code>56/56</code> fake-green repo tests), and <strong><code>-31.7%</code></strong> faster than pre-fix <code>swarm-it</code> (<code>105.4s</code>), using <strong><code>-7.6%</code></strong> fewer cache-independent gross tokens (<code>1,279,152</code> vs <code>1,384,150</code>). <em>Limit:</em> <code>n=1</code>, unified agent (no 429/OOM/CLI subprocess faults), and B ran first on a cooler cache.</li>
+    <li><strong>Skill-size ablation (<code>evals/live_mini/</code>):</strong> 5 task packs, <code>n=2</code>, isolated zero-tool runs; shipped ultra-lean <code>SKILL.md</code> (<code>1.79 KB</code>) reduced skill input tax by 84% vs legacy <code>9.8 KB</code> and showed 39% lower total run cost vs bare no-skill runs on that pack set.</li>
     <li><strong>Verification limits:</strong> GitHub HTTPS team remotes, native Windows team execution, and live Gemini CLI team runs remain unverified; real-world speed and token savings depend on workload and provider limits.</li>
   </ul>
 

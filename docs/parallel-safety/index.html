@@ -43,7 +43,7 @@
   </div>
 
   <h2>How Many Agents Can My Mac Run?</h2>
-  <p>Freezes rarely come from the CLI itself—they come from child test runners, compilers, swap thrashing on 16 GB unified memory, and low SSD free space. Run <code>capacity</code> before launching a wave (note: a pre-flight snapshot reduces overload risk but cannot guarantee against runaway processes started afterward):</p>
+  <p>Freezes rarely come from the CLI itself: they come from child test runners, compilers, swap thrashing on 16 GB unified memory, and low SSD free space. Run <code>capacity</code> before launching a wave (note: a pre-flight snapshot reduces overload risk but cannot guarantee against runaway processes started afterward):</p>
   <pre><code>PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py capacity --disk-floor-gb 18 --format md
 PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py verify-scope --repo . --write-scope "src/auth/**" --strict</code></pre>
 

@@ -9,7 +9,7 @@
 [![macOS: verified](https://img.shields.io/badge/macOS-verified-brightgreen.svg)]()
 [![Windows / WSL: beta](https://img.shields.io/badge/Windows%20%2F%20WSL-beta-yellow.svg)]()
 
-[![swarm-it — Worried your quota's going to waste? Swarm it.](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/github_social_preview.png)](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4)
+[![swarm-it: Worried your quota's going to waste? Swarm it.](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/github_social_preview.png)](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4)
 
 **[▶ Watch 30s Demo (1080p MP4)](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4)** · **[Release v3.0.1](https://github.com/B1lli/swarm-it/releases/tag/v3.0.1)**
 
@@ -21,7 +21,7 @@
 
 Finish faster when the clock is ticking. Turn expiring reset cards and weekly quotas into high-ROI work instead of letting them clear unused.
 
-`swarm-it` orchestrates **Claude Code**, **Codex CLI**, **Gemini CLI / Antigravity**, and any custom API pool in parallel — built for faster delivery, higher-value output, and better return per token. Pure Python 3.9+ stdlib. Drop it in and run.
+`swarm-it` orchestrates **Claude Code**, **Codex CLI**, **Gemini CLI / Antigravity**, and any custom API pool in parallel, built for faster delivery, higher-value output, and better return per token. Pure Python 3.9+ stdlib. Drop it in and run.
 
 ### 10-Second Install & Zero-Trust Audit
 
@@ -97,8 +97,8 @@ Need Cursor, Windsurf, Aider, Roo Code, or Kimi support? Open an [Adapter Reques
 
 It treats **two goals as first-class citizens**:
 
-- **Mode A — `speed` (Deadline / Endless Quota)**: *“I have plenty of quota and zero time.”* Minimize wall-clock **makespan** with critical-path + LPT scheduling, `--endless-quota` (no `census.json` needed), 30-second Wave-0 ignition, host CPU/RAM/disk guardrails, and write-scope collision protection.
-- **Mode B — `quota` (Expiring Quota Harvest)**: *“My weekly/5-hour quota resets soon.”* Maximize verified ROI before reset with EV/WSJF ranking, peak-hour avoidance, **30m/50m prompt-cache-safe dynamic pacing (`pace`)**, spare-window zero-risk fillers (`suggest-fillers`), and a self-calibrating ROI report (`report`).
+- **Mode A (`speed`, Deadline / Endless Quota)**: *“I have plenty of quota and zero time.”* Minimize wall-clock **makespan** with critical-path + LPT scheduling, `--endless-quota` (no `census.json` needed), 30-second Wave-0 ignition, host CPU/RAM/disk guardrails, and write-scope collision protection.
+- **Mode B (`quota`, Expiring Quota Harvest)**: *“My weekly/5-hour quota resets soon.”* Maximize verified ROI before reset with EV/WSJF ranking, peak-hour avoidance, **30m/50m prompt-cache-safe dynamic pacing (`pace`)**, spare-window zero-risk fillers (`suggest-fillers`), and a self-calibrating ROI report (`report`).
 
 ---
 
@@ -129,21 +129,21 @@ flowchart LR
 
 1. **Fast Ignition & Shortest Makespan**
    - `quickstart` runs in **<0.5s** so Wave-0 vanguard tasks start moving in **30 seconds** while full profiling and planning run in parallel.
-   - `plan --mode speed --endless-quota` packs tasks by **critical-path downstream P90** + **LPT** to crush wall-clock delivery time — no quota ledger required.
+   - `plan --mode speed --endless-quota` packs tasks by **critical-path downstream P90** + **LPT** to crush wall-clock delivery time (no quota ledger required).
    - Empirical `profile` separates **Fast** vs **Tail** lanes (`P90/P50`) so slow tasks never starve fast ones.
 
 2. **Safe & Stable (Zero Thrashing, Zero Collisions)**
    - `capacity` probes macOS & Linux physical CPU cores, effective load (`0.6*load1 + 0.4*load5`), usable RAM, swap pressure, free disk (`18 GB` hard floor), and CPU hogs (`>= 150%`) in **<200ms**.
    - Reserves **20% CPU + 15% RAM + 18 GB disk**; auto-recommends remote overflow when pressure is `high` or `critical`.
    - **6 parallel gates**: (G1) goal & red lines (`NO_RESET_FOREVER`, no holdout/secret access), (G2) `gates_mounted`, (G3) write-scope / read-after-write / verify locks / human-review caps (including `--running-tasks`), (G4) DAG & cycle detection, (G5) `p90 + queue_wait_p90 <= fit_limit`, (G6) host headroom, tier integrity (`T1`/`T2` flagship-only, `T4` prefers `lean`), and peak-hour avoidance (`quota` mode).
-   - Recommends **`0.8x` backoff** on 429 (recover after 10 clean calls) — never a cliff `0.5x` drop.
+   - Recommends **`0.8x` backoff** on 429 (recover after 10 clean calls), never a cliff `0.5x` drop.
 
 3. **Maximum Value Before Reset ("Use What You Have")**
    - Works out of the box with **Claude Code**, **Codex CLI**, **Gemini CLI / Antigravity**, and any custom pools via `--pools-json`. **Zero proprietary daemons or desktop tools required.**
    - **Dynamic interval pacing (`pace`)**: Run `census` + `pace` on a **30-minute or 50-minute zero-token timer** and wake a monitor session only on drift (`UNDER_BURNING_RAMP_UP`, `OVER_BURNING_THROTTLE`, `POOL_STALLED_REBALANCE`, `RESET_DETECTED`) or cache keepalive.
      > **Prompt-Cache Tip**: Avoid polling every **60 minutes**. Many providers expire prompt caches at the 1-hour mark; checking at **30m or 50m** keeps hot caches alive instead of triggering expensive full rebuilds.
    - **Reserve-floor fallback hints**: When any CLI pool reaches or nears its reserve floor (`<= 15%` usable), `census` emits a lightweight advisory (zero subprocesses) without forcing any bundled channel.
-   - **Spare-window fillers (`suggest-fillers`)**: Read-only structural scan (untested modules, large files, doc gaps, integer TODO/FIXME counts — zero code bodies or secrets emitted) generates stop-anytime `P2-FILLER` tasks directly feedable into `plan`. If nothing high-value fits, it explicitly advises **leaving quota unspent rather than generating code bloat**.
+   - **Spare-window fillers (`suggest-fillers`)**: Read-only structural scan (untested modules, large files, doc gaps, integer TODO/FIXME counts, with zero code bodies or secrets emitted) generates stop-anytime `P2-FILLER` tasks directly feedable into `plan`. If nothing high-value fits, it explicitly advises **leaving quota unspent rather than generating code bloat**.
 
 4. **Measured ROI & Self-Calibrating Estimates**
    - `report` computes **Saved from Expiry**, completion vs waste rate, EV realization, token waste rate, and actual vs predicted P50/P90 calibration error.
@@ -357,7 +357,7 @@ Run `capacity` (`<200ms`) or `doctor` (`<300ms`). On macOS and Linux, `swarm-it`
 
 ### How does `B1lli/swarm-it` compare to Claude Squad, Parallel Code, MAP CLI, or `lpm`?
 
-`Claude Squad`, `Parallel Code`, and `MAP CLI` are terminal/GUI session and `git worktree` launchers; `lpm` and `tandem` focus on quota viewing or single-session switching. `B1lli/swarm-it` is a **zero-dependency Python stdlib planner, 6-gate safety governor, expiring-quota harvester, and ROI tracker** that pairs cleanly with any of them—or works standalone over SSH with zero daemons or Electron overhead. See the full side-by-side matrix and "When NOT to use `swarm-it`" boundaries in [docs/compare.md](docs/compare.md), plus deep dives on [expiring quotas, 429 backoff & 1-hour cache cliffs](docs/quota-and-rate-limits.md) and [macOS/Linux concurrency & multi-machine quota sharing](docs/parallel-safety.md).
+`Claude Squad`, `Parallel Code`, and `MAP CLI` are terminal/GUI session and `git worktree` launchers; `lpm` and `tandem` focus on quota viewing or single-session switching. `B1lli/swarm-it` is a **zero-dependency Python stdlib planner, 6-gate safety governor, expiring-quota harvester, and ROI tracker** that pairs cleanly with any of them, or works standalone over SSH with zero daemons or Electron overhead. See the full side-by-side matrix and "When NOT to use `swarm-it`" boundaries in [docs/compare.md](docs/compare.md), plus deep dives on [expiring quotas, 429 backoff & 1-hour cache cliffs](docs/quota-and-rate-limits.md) and [macOS/Linux concurrency & multi-machine quota sharing](docs/parallel-safety.md).
 
 ---
 

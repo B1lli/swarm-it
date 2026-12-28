@@ -46,11 +46,11 @@ Parallel `429` errors often occur even when a subscription usage dashboard still
 
 ## Does Checking Every 50 Minutes Keep Claude Code or Codex Prompt Caches Warm?
 
-**No—be precise about what happens:** a local quota check (`census` + `pace`) consumes **zero LLM tokens** and therefore **cannot refresh a provider-side prompt cache by itself**. Provider cache retention varies by platform and tier (for example, Anthropic's default 5-minute TTL vs optional 1-hour cache, and OpenAI's prefix retention policies), and actual cache reuse requires a subsequent qualifying model request with a matching prefix.
+**No, be precise about what happens:** a local quota check (`census` + `pace`) consumes **zero LLM tokens** and therefore **cannot refresh a provider-side prompt cache by itself**. Provider cache retention varies by platform and tier (for example, Anthropic's default 5-minute TTL vs optional 1-hour cache, and OpenAI's prefix retention policies), and actual cache reuse requires a subsequent qualifying model request with a matching prefix.
 
 What `swarm-it pace` *does*:
 - Runs `census` + `pace` on a **30-minute or 50-minute** zero-token schedule (`cron` / `launchd`), automatically clamping `60m -> 50m` (unless `--allow-cache-cliff` is passed) so monitoring checks catch drift **before** an hour boundary rather than right after.
-- Wakes an LLM monitor or worker session **only** on real drift (`UNDER_BURNING_RAMP_UP`, `OVER_BURNING_THROTTLE`, `POOL_STALLED_REBALANCE`, `RESET_DETECTED`) or scheduled keepalive—verify actual cache hits in your provider's cache-read telemetry.
+- Wakes an LLM monitor or worker session **only** on real drift (`UNDER_BURNING_RAMP_UP`, `OVER_BURNING_THROTTLE`, `POOL_STALLED_REBALANCE`, `RESET_DETECTED`) or scheduled keepalive (verify actual cache hits in your provider's cache-read telemetry).
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py pace \

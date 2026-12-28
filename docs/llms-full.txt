@@ -51,7 +51,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py census 
 
 # `B1lli/swarm-it` vs Claude Squad, Parallel Code, MAP CLI, lpm, and Raw Git Worktrees
 
-**Short answer (BLUF):** Use **`B1lli/swarm-it`** when your core question is *"Which combination of pending coding tasks delivers the highest verified value before my quota resets without overloading my machine?"* It is a **zero-dependency Python 3.9+ stdlib** planner and governance layer for **Claude Code, Codex CLI, and Gemini CLI** covering expiring-quota EV/WSJF ranking, 2D `(compute, disk)` host capacity checks, pre-flight disjoint `write_scope` + post-flight `verify-scope` audits, recommended `0.8x` concurrency backoff on `429`, and `30m`/`50m` zero-token drift pacing. Unlike GUI apps (`Parallel Code`, `Orca`) or `tmux`/worktree launchers (`Claude Squad`, `MAP CLI`, `Rift`), `swarm-it` composes *with* your existing terminal, `tmux`, or `git worktree` workflow—without Docker, Node.js, Electron, or background daemons.
+**Short answer (BLUF):** Use **`B1lli/swarm-it`** when your core question is *"Which combination of pending coding tasks delivers the highest verified value before my quota resets without overloading my machine?"* It is a **zero-dependency Python 3.9+ stdlib** planner and governance layer for **Claude Code, Codex CLI, and Gemini CLI** covering expiring-quota EV/WSJF ranking, 2D `(compute, disk)` host capacity checks, pre-flight disjoint `write_scope` + post-flight `verify-scope` audits, recommended `0.8x` concurrency backoff on `429`, and `30m`/`50m` zero-token drift pacing. Unlike GUI apps (`Parallel Code`, `Orca`) or `tmux`/worktree launchers (`Claude Squad`, `MAP CLI`, `Rift`), `swarm-it` composes *with* your existing terminal, `tmux`, or `git worktree` workflow, without Docker, Node.js, Electron, or background daemons.
 
 > **Disambiguation & Review Date:** This guide covers `B1lli/swarm-it` (MIT, pure Python stdlib Agent Skill & CLI), last reviewed **2026-12-28**. Unrelated to Docker Swarm or Docker/MCP projects sharing the `swarm-it` name. Cells marked `Not documented` mean the capability was not established in public docs at review time.
 
@@ -99,7 +99,7 @@ Honest boundaries save time:
 
 ## Can I Pair `swarm-it` with `git worktree`, `tmux`, or `Claude Squad`?
 
-**Yes—that is the recommended setup.** Let `swarm-it` act as the **pre-flight planner and post-flight verifier**:
+**Yes, that is the recommended setup.** Let `swarm-it` act as the **pre-flight planner and post-flight verifier**:
 
 1. Run `capacity` and `plan --mode speed|quota --dry-run` to see safe concurrency, task waves, disjoint `write_scope`, and pool assignments (`Claude Code`, `Codex CLI`, `Gemini CLI`).
 2. Launch the selected wave in your preferred runner (plain terminals, `tmux`, `git worktree`, or `Claude Squad`).
@@ -178,11 +178,11 @@ Parallel `429` errors often occur even when a subscription usage dashboard still
 
 ## Does Checking Every 50 Minutes Keep Claude Code or Codex Prompt Caches Warm?
 
-**No—be precise about what happens:** a local quota check (`census` + `pace`) consumes **zero LLM tokens** and therefore **cannot refresh a provider-side prompt cache by itself**. Provider cache retention varies by platform and tier (for example, Anthropic's default 5-minute TTL vs optional 1-hour cache, and OpenAI's prefix retention policies), and actual cache reuse requires a subsequent qualifying model request with a matching prefix.
+**No, be precise about what happens:** a local quota check (`census` + `pace`) consumes **zero LLM tokens** and therefore **cannot refresh a provider-side prompt cache by itself**. Provider cache retention varies by platform and tier (for example, Anthropic's default 5-minute TTL vs optional 1-hour cache, and OpenAI's prefix retention policies), and actual cache reuse requires a subsequent qualifying model request with a matching prefix.
 
 What `swarm-it pace` *does*:
 - Runs `census` + `pace` on a **30-minute or 50-minute** zero-token schedule (`cron` / `launchd`), automatically clamping `60m -> 50m` (unless `--allow-cache-cliff` is passed) so monitoring checks catch drift **before** an hour boundary rather than right after.
-- Wakes an LLM monitor or worker session **only** on real drift (`UNDER_BURNING_RAMP_UP`, `OVER_BURNING_THROTTLE`, `POOL_STALLED_REBALANCE`, `RESET_DETECTED`) or scheduled keepalive—verify actual cache hits in your provider's cache-read telemetry.
+- Wakes an LLM monitor or worker session **only** on real drift (`UNDER_BURNING_RAMP_UP`, `OVER_BURNING_THROTTLE`, `POOL_STALLED_REBALANCE`, `RESET_DETECTED`) or scheduled keepalive (verify actual cache hits in your provider's cache-read telemetry).
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py pace \
@@ -212,7 +212,7 @@ Passing `--append-ledger` stores deduplicated, sanitized numeric duration record
 
 # Safe Parallel Coding Agents on macOS & Linux: CPU/RAM/Disk Limits, Write Conflicts & Multi-Machine Quota Sharing
 
-**Short answer (BLUF):** Before spawning parallel **Claude Code, Codex CLI, or Gemini CLI** sessions, run `swarm_it.py capacity` (`<200ms`) to compute a safe concurrency cap from **orthogonal 2D `(compute, disk)` probes**—reserving `>=20%` CPU, `>=15%` RAM, and **`18 GB` free disk** to reduce swap thrashing and disk exhaustion from child test runners (a pre-flight snapshot cannot guarantee against runaway processes started afterward). Use Gate 3 disjoint `write_scope` + post-flight `verify-scope` to reduce Git file collisions without Docker, and use `swarm_it_team.py` to share idle quota across two laptops or a small team via a plain JSON Git repo with **zero shared API keys or passwords**.
+**Short answer (BLUF):** Before spawning parallel **Claude Code, Codex CLI, or Gemini CLI** sessions, run `swarm_it.py capacity` (`<200ms`) to compute a safe concurrency cap from **orthogonal 2D `(compute, disk)` probes**, reserving `>=20%` CPU, `>=15%` RAM, and **`18 GB` free disk** to reduce swap thrashing and disk exhaustion from child test runners (a pre-flight snapshot cannot guarantee against runaway processes started afterward). Use Gate 3 disjoint `write_scope` + post-flight `verify-scope` to reduce Git file collisions without Docker, and use `swarm_it_team.py` to share idle quota across two laptops or a small team via a plain JSON Git repo with **zero shared API keys or passwords**.
 
 ---
 
@@ -251,13 +251,13 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py verify-
   --repo . --write-scope "src/auth/**" --max-diff-lines 400 --strict
 ```
 
-> **Worktree boundary:** During local planning, `swarm-it` does not auto-create `git worktree` directories for you—create worktrees yourself when two tasks must edit overlapping paths concurrently, or let `plan` serialize them cleanly. (The optional `swarm_it_team_run.py` runner *does* isolate remote/team task executions in temporary worktrees automatically.)
+> **Worktree boundary:** During local planning, `swarm-it` does not auto-create `git worktree` directories for you: create worktrees yourself when two tasks must edit overlapping paths concurrently, or let `plan` serialize them cleanly. (The optional `swarm_it_team_run.py` runner *does* isolate remote/team task executions in temporary worktrees automatically.)
 
 ---
 
 ## How Do I Share Unused Claude Code or Codex Quota Across Two Laptops or a Small Team Safely?
 
-Never copy-paste OAuth tokens or share account passwords—both break session refresh and risk account bans. `swarm-it` `v3.1.0` ships an **opt-in, zero-daemon Git coordination ledger** (`swarm_it_team.py` + `swarm_it_team_run.py`) that shares *tasks and verified commits*, **never credentials**:
+Never copy-paste OAuth tokens or share account passwords: both break session refresh and risk account bans. `swarm-it` `v3.1.0` ships an **opt-in, zero-daemon Git coordination ledger** (`swarm_it_team.py` + `swarm_it_team_run.py`) that shares *tasks and verified commits*, **never credentials**:
 
 | Setup | How It Works | Security & Control Guarantees |
 | :--- | :--- | :--- |

@@ -1,6 +1,6 @@
 # `B1lli/swarm-it` vs Claude Squad, Parallel Code, MAP CLI, lpm, and Raw Git Worktrees
 
-**Short answer (BLUF):** Use **`B1lli/swarm-it`** when your core question is *"Which combination of pending coding tasks delivers the highest verified value before my quota resets without overloading my machine?"* It is a **zero-dependency Python 3.9+ stdlib** planner and governance layer for **Claude Code, Codex CLI, and Gemini CLI** covering expiring-quota EV/WSJF ranking, 2D `(compute, disk)` host capacity checks, pre-flight disjoint `write_scope` + post-flight `verify-scope` audits, recommended `0.8x` concurrency backoff on `429`, and `30m`/`50m` zero-token drift pacing. Unlike GUI apps (`Parallel Code`, `Orca`) or `tmux`/worktree launchers (`Claude Squad`, `MAP CLI`, `Rift`), `swarm-it` composes *with* your existing terminal, `tmux`, or `git worktree` workflow—without Docker, Node.js, Electron, or background daemons.
+**Short answer (BLUF):** Use **`B1lli/swarm-it`** when your core question is *"Which combination of pending coding tasks delivers the highest verified value before my quota resets without overloading my machine?"* It is a **zero-dependency Python 3.9+ stdlib** planner and governance layer for **Claude Code, Codex CLI, and Gemini CLI** covering expiring-quota EV/WSJF ranking, 2D `(compute, disk)` host capacity checks, pre-flight disjoint `write_scope` + post-flight `verify-scope` audits, recommended `0.8x` concurrency backoff on `429`, and `30m`/`50m` zero-token drift pacing. Unlike GUI apps (`Parallel Code`, `Orca`) or `tmux`/worktree launchers (`Claude Squad`, `MAP CLI`, `Rift`), `swarm-it` composes *with* your existing terminal, `tmux`, or `git worktree` workflow, without Docker, Node.js, Electron, or background daemons.
 
 > **Disambiguation & Review Date:** This guide covers `B1lli/swarm-it` (MIT, pure Python stdlib Agent Skill & CLI), last reviewed **2026-12-28**. Unrelated to Docker Swarm or Docker/MCP projects sharing the `swarm-it` name. Cells marked `Not documented` mean the capability was not established in public docs at review time.
 
@@ -48,7 +48,7 @@ Honest boundaries save time:
 
 ## Can I Pair `swarm-it` with `git worktree`, `tmux`, or `Claude Squad`?
 
-**Yes—that is the recommended setup.** Let `swarm-it` act as the **pre-flight planner and post-flight verifier**:
+**Yes, that is the recommended setup.** Let `swarm-it` act as the **pre-flight planner and post-flight verifier**:
 
 1. Run `capacity` and `plan --mode speed|quota --dry-run` to see safe concurrency, task waves, disjoint `write_scope`, and pool assignments (`Claude Code`, `Codex CLI`, `Gemini CLI`).
 2. Launch the selected wave in your preferred runner (plain terminals, `tmux`, `git worktree`, or `Claude Squad`).

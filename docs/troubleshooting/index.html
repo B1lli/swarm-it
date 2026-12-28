@@ -7,7 +7,7 @@
   <meta name="description" content="Concrete answers to real parallel Claude Code &amp; Codex CLI failure modes: 429s with remaining quota, weekly vs 5h binding windows, 16GB Mac swap freezes, worktree lockfile collisions, and idle Mac mini offloading.">
   <link rel="canonical" href="https://b1lli.github.io/swarm-it/troubleshooting/">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="Parallel Coding Agent Troubleshooting FAQ — B1lli/swarm-it">
+  <meta property="og:title" content="Parallel Coding Agent Troubleshooting FAQ: B1lli/swarm-it">
   <meta property="og:description" content="Failure-driven guide for 429 rate limits at 60% quota, 16GB Mac beachballing, pnpm-lock.yaml merge collisions in worktrees, and two-Mac offloading.">
   <meta property="og:url" content="https://b1lli.github.io/swarm-it/troubleshooting/">
   <meta property="og:image" content="https://github.com/B1lli/swarm-it/releases/download/v3.0.1/github_social_preview.png">
@@ -41,7 +41,7 @@
       },
       {
         "@type": "Question",
-        "name": "My weekly Codex quota resets in 45 minutes, but my 5-hour limit is almost gone—which constraint actually binds?",
+        "name": "My weekly Codex quota resets in 45 minutes, but my 5-hour limit is almost gone: which constraint actually binds?",
         "acceptedAnswer": {
           "@type": "Answer",
           "text": "The tighter remaining window always binds first. If your 5-hour cap has only 8% usable margin left, you cannot burn 30% of weekly quota in the final 45 minutes without throttling. Model both pools in swarm-it census (--pools-json) with a >=10% reserve floor so plan --mode quota selects only tasks whose p90 + queue_wait fits the binding window and advises leaving excess quota unspent."
@@ -52,12 +52,12 @@
         "name": "Why is my 16 GB MacBook beachballing with 3 Claude Code sessions even when CPU usage looks low?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Low CPU with UI freezes on 16 GB Macs is usually unified-memory swap thrashing or low free SSD space caused by parallel Node runtimes, test runners, and build caches—not CPU saturation. Run swarm_it.py capacity (<200ms) to check orthogonal 2D compute, swap/RAM, and free disk (18 GB hard floor) headroom separately before launching another worker."
+          "text": "Low CPU with UI freezes on 16 GB Macs is usually unified-memory swap thrashing or low free SSD space caused by parallel Node runtimes, test runners, and build caches, not CPU saturation. Run swarm_it.py capacity (<200ms) to check orthogonal 2D compute, swap/RAM, and free disk (18 GB hard floor) headroom separately before launching another worker."
         }
       },
       {
         "@type": "Question",
-        "name": "I already use separate git worktrees—why do my AI agents still collide on pnpm-lock.yaml and database migrations at merge time?",
+        "name": "I already use separate git worktrees: why do my AI agents still collide on pnpm-lock.yaml and database migrations at merge time?",
         "acceptedAnswer": {
           "@type": "Answer",
           "text": "Git worktrees isolate working directories on disk, not shared dependency graphs or numbered migration sequences. Two branches adding packages or migrations in parallel still conflict on merge. swarm-it Gate 3 flags shared hotspots (lockfiles, manifests, migrations), serializes conflicting tasks into ordered subwaves with an explicit merge_order, and lets you audit diffs at zero token cost with verify-scope."
@@ -68,7 +68,7 @@
         "name": "Can I offload coding jobs from my MacBook to an idle Mac mini without sharing passwords or losing work when my laptop sleeps?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Yes, using swarm_it_team.py and swarm_it_team_run.py (v3.1.0) over SSH/LAN/ZeroTier. Each machine uses its own authenticated CLI (never copy OAuth tokens—note that if both Macs log into the exact same single-user subscription, they share the same provider quota bucket, so you are offloading compute rather than multiplying allowance). Blocked Q&A freezes leases safely and resumes with run --resume."
+          "text": "Yes, using swarm_it_team.py and swarm_it_team_run.py (v3.1.0) over SSH/LAN/ZeroTier. Each machine uses its own authenticated CLI (never copy OAuth tokens: note that if both Macs log into the exact same single-user subscription, they share the same provider quota bucket, so you are offloading compute rather than multiplying allowance). Blocked Q&A freezes leases safely and resumes with run --resume."
         }
       }
     ]
@@ -80,19 +80,19 @@
   <nav><a href="../">&larr; swarm-it Hub</a> · <a href="../compare/">VS Comparison</a> · <a href="../quota-429-cache/">Quota &amp; 429s</a> · <a href="../parallel-safety/">Parallel Safety</a> · <a href="https://github.com/B1lli/swarm-it">GitHub Repo</a></nav>
   <h1>Parallel Coding Agent Troubleshooting FAQ</h1>
   <div class="bluf">
-    <strong>Short Answer (BLUF):</strong> Most parallel coding-agent failures happen <em>after</em> you already set up <code>git worktree</code>—from hidden short-term 429 caps, binding 5-hour vs weekly windows, 16 GB Mac swap thrashing, lockfile/migration merge conflicts, or laptop sleep disconnects. Below are concrete fixes using pure-stdlib <a href="https://github.com/B1lli/swarm-it"><code>B1lli/swarm-it</code></a> (reviewed 2026-12-28).
+    <strong>Short Answer (BLUF):</strong> Most parallel coding-agent failures happen <em>after</em> you already set up <code>git worktree</code>, from hidden short-term 429 caps, binding 5-hour vs weekly windows, 16 GB Mac swap thrashing, lockfile/migration merge conflicts, or laptop sleep disconnects. Below are concrete fixes using pure-stdlib <a href="https://github.com/B1lli/swarm-it"><code>B1lli/swarm-it</code></a> (reviewed 2026-12-28).
   </div>
 
   <h2>1. Why am I getting 429s with 4 Codex or Claude agents when my dashboard still shows 60% quota left?</h2>
-  <p>Subscription usage bars track rolling 5-hour or weekly allowance, whereas HTTP <code>429</code> responses often come from short-term RPM/TPM, ramp limits, or concurrent request caps—especially when 4 agents plus subagents burst simultaneously. Stagger startup with <code>quickstart</code> (&le;40% host capacity), split tasks across multiple providers, apply recommended <code>0.8x</code> concurrency backoff on 429, and honor provider <code>Retry-After</code> headers separately.</p>
+  <p>Subscription usage bars track rolling 5-hour or weekly allowance, whereas HTTP <code>429</code> responses often come from short-term RPM/TPM, ramp limits, or concurrent request caps, especially when 4 agents plus subagents burst simultaneously. Stagger startup with <code>quickstart</code> (&le;40% host capacity), split tasks across multiple providers, apply recommended <code>0.8x</code> concurrency backoff on 429, and honor provider <code>Retry-After</code> headers separately.</p>
 
-  <h2>2. Weekly Codex quota resets in 45 minutes, but my 5-hour limit is nearly empty—what fits?</h2>
+  <h2>2. Weekly Codex quota resets in 45 minutes, but my 5-hour limit is nearly empty: what fits?</h2>
   <p>The tighter window always binds. Do not schedule against weekly percentage alone if the 5-hour bucket is nearly exhausted. Encode both constraints in <code>census --pools-json</code> with <code>--reserve-pct 10</code> so <code>plan --mode quota</code> ranks only tasks whose <code>p90 + queue_wait</code> fits the binding limit and explicitly holds the rest instead of wasting partial runs.</p>
 
   <h2>3. Why is my 16 GB MacBook beachballing with 3 agents while CPU looks low?</h2>
   <p>Low CPU plus UI lag on 16 GB unified memory usually means swap paging or low free SSD space from concurrent Node processes, build tools, and test runners. Run <code>swarm_it.py capacity</code> (<code>&lt;200ms</code>) to measure RAM, swap pressure, CPU hogs (<code>&ge;150%</code>), and free disk against the <code>18 GB</code> hard floor before adding another agent.</p>
 
-  <h2>4. I already use git worktrees—why do agents still break <code>pnpm-lock.yaml</code> and migrations on merge?</h2>
+  <h2>4. I already use git worktrees: why do agents still break <code>pnpm-lock.yaml</code> and migrations on merge?</h2>
   <p>Worktrees prevent simultaneous disk overwrites, not semantic merge conflicts on shared hotspots like lockfiles, package manifests, or sequentially numbered migrations. <code>swarm-it</code> Gate 3 checks disjoint <code>write_scope</code>, flags shared hotspots, serializes overlapping tasks into sequential subwaves with an explicit <code>merge_order</code>, and audits final diffs at zero token cost via <code>verify-scope</code>.</p>
 
   <h2>5. How do I offload jobs from a MacBook to an idle Mac mini safely?</h2>

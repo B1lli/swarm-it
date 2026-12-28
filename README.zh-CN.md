@@ -9,7 +9,7 @@
 [![macOS: verified](https://img.shields.io/badge/macOS-verified-brightgreen.svg)]()
 [![Windows / WSL: beta](https://img.shields.io/badge/Windows%20%2F%20WSL-beta-yellow.svg)]()
 
-[![swarm-it — 额度快清零？赶紧 Swarm it](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/github_social_preview.png)](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4)
+[![swarm-it：额度快清零？赶紧 Swarm it](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/github_social_preview.png)](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4)
 
 **[▶ 观看 30 秒演示视频（1080p MP4）](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4)** · **[下载 Release v3.0.1](https://github.com/B1lli/swarm-it/releases/tag/v3.0.1)**
 
@@ -19,7 +19,7 @@
 
 **赶死线时跑得更快，额度快清零时不白白浪费。**
 
-重置卡快过期、下次重置在路上、手头额度还没花完？或者今晚就要交卷，不想眼睁睁看着 Agent 一个个排队？把 **Claude Code、Codex CLI、Gemini CLI / Antigravity**（以及任意自定义 API 或订阅池）拧成并行蜂群，把额度全速变成高价值、高性价比的真产出——绝不是为了清零低效瞎烧。不绑死任何云端或私有后台，手头有什么就用什么。
+重置卡快过期、下次重置在路上、手头额度还没花完？或者今晚就要交卷，不想眼睁睁看着 Agent 一个个排队？把 **Claude Code、Codex CLI、Gemini CLI / Antigravity**（以及任意自定义 API 或订阅池）拧成并行蜂群，把额度全速变成高价值、高性价比的真产出，绝不是为了清零低效瞎烧。不绑死任何云端或私有后台，手头有什么就用什么。
 
 ### 10 秒上手与安装前审计
 
@@ -94,8 +94,8 @@ mkdir -p ~/.gemini/config/skills && cp -R skills/swarm-it ~/.gemini/config/skill
 
 ## 两种核心用法
 
-- **模式 A — `speed`（赶死线提速）**：*“额度管够，我就是急，想早点交卷。”* 优先把卡脖子的长任务先跑起来，尽量缩短总交付时间；支持 `--endless-quota`（连额度账本都不用配），30 秒先启动第一批任务，顺带避免卡死电脑或改撞文件。
-- **模式 B — `quota`（临期额度清仓）**：*“周额度或重置卡快清零了，不想白白浪费。”* 按投入产出比排序、避开高峰期，用 **30m/50m 节奏巡检防缓存过期（`pace`）**，趁碎片时间顺手补齐高价值小活（`suggest-fillers`），跑完出回本战报（`report`）。
+- **模式 A（`speed`，赶死线提速）**：*“额度管够，我就是急，想早点交卷。”* 优先把卡脖子的长任务先跑起来，尽量缩短总交付时间；支持 `--endless-quota`（连额度账本都不用配），30 秒先启动第一批任务，顺带避免卡死电脑或改撞文件。
+- **模式 B（`quota`，临期额度清仓）**：*“周额度或重置卡快清零了，不想白白浪费。”* 按投入产出比排序、避开高峰期，用 **30m/50m 节奏巡检防缓存过期（`pace`）**，趁碎片时间顺手补齐高价值小活（`suggest-fillers`），跑完出回本战报（`report`）。
 
 ---
 

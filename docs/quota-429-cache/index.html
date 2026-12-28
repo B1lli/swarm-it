@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Expiring Quotas, 429 Rate Limits &amp; 1-Hour Prompt Cache Boundaries — B1lli/swarm-it</title>
+  <title>Expiring Quotas, 429 Rate Limits &amp; 1-Hour Prompt Cache Boundaries: B1lli/swarm-it</title>
   <meta name="description" content="Practical playbook for harvesting expiring Claude Code and Codex CLI weekly/5h quotas, reducing parallel 429 collisions (0.8x backoff), and using 30m/50m drift checks before 1-hour cache boundaries.">
   <link rel="canonical" href="https://b1lli.github.io/swarm-it/quota-429-cache/">
   <meta property="og:type" content="article">
@@ -49,7 +49,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" plan --mode quota --census /tmp/census
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" suggest-fillers --repo . --window-min 25 --tier flagship --format md</code></pre>
 
   <h2>Does Checking Every 50 Minutes Keep Prompt Caches Warm?</h2>
-  <p><strong>No by itself:</strong> a zero-token local <code>pace</code> check consumes zero LLM tokens and cannot refresh a provider-side prompt cache on its own. Provider cache retention depends on tier and configuration (e.g., default 5-minute vs optional 1-hour retention on Anthropic, and OpenAI prefix retention policies), and actual cache reuse requires a subsequent qualifying model request with a matching prefix. <code>pace</code> clamps <code>60m &rarr; 50m</code> so drift checks fire <em>before</em> an hour boundary and wake workers when needed—always verify hits in provider cache-read telemetry.</p>
+  <p><strong>No by itself:</strong> a zero-token local <code>pace</code> check consumes zero LLM tokens and cannot refresh a provider-side prompt cache on its own. Provider cache retention depends on tier and configuration (e.g., default 5-minute vs optional 1-hour retention on Anthropic, and OpenAI prefix retention policies), and actual cache reuse requires a subsequent qualifying model request with a matching prefix. <code>pace</code> clamps <code>60m &rarr; 50m</code> so drift checks fire <em>before</em> an hour boundary and wake workers when needed (always verify hits in provider cache-read telemetry).</p>
 
   <h2>Why Parallel 429s Happen Even With 60% Weekly Quota Remaining</h2>
   <p>Weekly subscription allowance and short-term RPM/TPM/concurrency buckets are enforced independently. Launching 4–10 agents simultaneously spikes initial context reads and causes synchronized retry storms. <code>swarm-it</code> staggers Wave-0 startup (<code>quickstart</code> &le;40% host capacity), splits waves across Claude Code, Codex CLI, and Gemini CLI, enforces a <code>&ge;10%</code> renewable reserve floor, and recommends gentle <code>0.8x</code> concurrency backoff on <code>429</code> instead of <code>0.5x</code> halving.</p>

@@ -1,6 +1,6 @@
 # Safe Parallel Coding Agents on macOS & Linux: CPU/RAM/Disk Limits, Write Conflicts & Multi-Machine Quota Sharing
 
-**Short answer (BLUF):** Before spawning parallel **Claude Code, Codex CLI, or Gemini CLI** sessions, run `swarm_it.py capacity` (`<200ms`) to compute a safe concurrency cap from **orthogonal 2D `(compute, disk)` probes**—reserving `>=20%` CPU, `>=15%` RAM, and **`18 GB` free disk** to reduce swap thrashing and disk exhaustion from child test runners (a pre-flight snapshot cannot guarantee against runaway processes started afterward). Use Gate 3 disjoint `write_scope` + post-flight `verify-scope` to reduce Git file collisions without Docker, and use `swarm_it_team.py` to share idle quota across two laptops or a small team via a plain JSON Git repo with **zero shared API keys or passwords**.
+**Short answer (BLUF):** Before spawning parallel **Claude Code, Codex CLI, or Gemini CLI** sessions, run `swarm_it.py capacity` (`<200ms`) to compute a safe concurrency cap from **orthogonal 2D `(compute, disk)` probes**, reserving `>=20%` CPU, `>=15%` RAM, and **`18 GB` free disk** to reduce swap thrashing and disk exhaustion from child test runners (a pre-flight snapshot cannot guarantee against runaway processes started afterward). Use Gate 3 disjoint `write_scope` + post-flight `verify-scope` to reduce Git file collisions without Docker, and use `swarm_it_team.py` to share idle quota across two laptops or a small team via a plain JSON Git repo with **zero shared API keys or passwords**.
 
 ---
 
@@ -39,13 +39,13 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py verify-
   --repo . --write-scope "src/auth/**" --max-diff-lines 400 --strict
 ```
 
-> **Worktree boundary:** During local planning, `swarm-it` does not auto-create `git worktree` directories for you—create worktrees yourself when two tasks must edit overlapping paths concurrently, or let `plan` serialize them cleanly. (The optional `swarm_it_team_run.py` runner *does* isolate remote/team task executions in temporary worktrees automatically.)
+> **Worktree boundary:** During local planning, `swarm-it` does not auto-create `git worktree` directories for you: create worktrees yourself when two tasks must edit overlapping paths concurrently, or let `plan` serialize them cleanly. (The optional `swarm_it_team_run.py` runner *does* isolate remote/team task executions in temporary worktrees automatically.)
 
 ---
 
 ## How Do I Share Unused Claude Code or Codex Quota Across Two Laptops or a Small Team Safely?
 
-Never copy-paste OAuth tokens or share account passwords—both break session refresh and risk account bans. `swarm-it` `v3.1.0` ships an **opt-in, zero-daemon Git coordination ledger** (`swarm_it_team.py` + `swarm_it_team_run.py`) that shares *tasks and verified commits*, **never credentials**:
+Never copy-paste OAuth tokens or share account passwords: both break session refresh and risk account bans. `swarm-it` `v3.1.0` ships an **opt-in, zero-daemon Git coordination ledger** (`swarm_it_team.py` + `swarm_it_team_run.py`) that shares *tasks and verified commits*, **never credentials**:
 
 | Setup | How It Works | Security & Control Guarantees |
 | :--- | :--- | :--- |

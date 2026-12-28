@@ -33,16 +33,25 @@ SHARED_HOTSPOTS: Tuple[str, ...] = (
 _FORBIDDEN_DEFAULT_PREFIXES = (".github/workflows/", "infra/", "migrations/")
 
 
+def _hit_hotspot(wp: str, hs: str) -> bool:
+    low = wp.replace("\\", "/").lower()
+    base = low.rsplit("/", 1)[-1]
+    return (
+        base == hs
+        or (hs == "router" and base.rsplit(".", 1)[0] in ("router", "routes"))
+        or f"/{hs}/" in f"/{low}/"
+        or low.startswith(hs + "/")
+    )
+
+
 def detect_shared_hotspots(tasks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Flag shared hotspot files/dirs (lockfiles, migrations, routers, barrels) touched by tasks."""
     touched_by: Dict[str, List[str]] = {}
     for t in tasks:
         tid = str(t.get("id") or "")
         for wp in (t.get("write_scope") or []):
-            low = str(wp).replace("\\", "/").lower()
-            base = low.rsplit("/", 1)[-1]
             for hs in SHARED_HOTSPOTS:
-                if base == hs or f"/{hs}/" in f"/{low}/" or low.startswith(hs + "/"):
+                if _hit_hotspot(str(wp), hs):
                     touched_by.setdefault(hs, []).append(tid)
     warnings: List[Dict[str, Any]] = []
     for hs, tids in sorted(touched_by.items()):
@@ -58,11 +67,7 @@ def compute_merge_order(plan: Dict[str, Any]) -> List[str]:
     hotspots = {w["hotspot"] for w in (plan.get("shared_hotspot_warnings") or [])}
 
     def _touches_hotspot(item: Dict[str, Any]) -> int:
-        for wp in (item.get("write_scope") or []):
-            low = str(wp).lower()
-            if any(h in low for h in hotspots):
-                return 1
-        return 0
+        return int(any(_hit_hotspot(str(wp), h) for wp in (item.get("write_scope") or []) for h in hotspots))
 
     ordered = sorted(
         rows,
@@ -74,6 +79,52 @@ def compute_merge_order(plan: Dict[str, Any]) -> List[str]:
         ),
     )
     return [str(x["id"]) for x in ordered]
+
+
+def annotate_conflict_deps(plan: Dict[str, Any]) -> None:
+    """Attach per-conflict release edges (`serialized_after`) and adjust critical path P90."""
+    rows = list(plan.get("execution_plan") or [])
+    by_id = {str(r["id"]): r for r in rows}
+    rx = re.compile(r"^serialized_vs:([^(]+)\(")
+    for r in rows:
+        deps = {m.group(1) for n in (r.get("conflict_notes") or []) for m in [rx.match(str(n))] if m}
+        r["serialized_after"] = sorted(d for d in deps if d in by_id)
+    memo: Dict[str, float] = {}
+
+    def _cp(tid: str, seen: Set[str]) -> float:
+        if tid in memo:
+            return memo[tid]
+        r = by_id[tid]
+        own = float(r.get("p90_min") or 0.0)
+        ups = [u for u in set(r.get("depends_on") or []) | set(r.get("serialized_after") or []) if u in by_id]
+        best = max((_cp(u, seen | {tid}) for u in ups if u not in seen), default=0.0)
+        memo[tid] = round(own + best, 2)
+        return memo[tid]
+
+    eff_cp = max((_cp(tid, set()) for tid in by_id), default=0.0)
+    plan["estimated_critical_path_p90_min"] = round(
+        max(float(plan.get("estimated_critical_path_p90_min") or 0.0), eff_cp), 1
+    )
+    if isinstance(plan.get("summary"), dict):
+        plan["summary"]["conflict_serialized_tasks"] = sum(
+            1 for r in rows if r.get("serialized_after")
+        )
+
+
+def render_plan_notes(plan: Dict[str, Any]) -> List[str]:
+    """Render conflict-release, hotspot, and warning lines for Markdown plan output."""
+    out: List[str] = []
+    ser = [r for r in (plan.get("execution_plan") or []) if r.get("serialized_after")]
+    hs = list(plan.get("shared_hotspot_warnings") or [])
+    if ser or hs:
+        out.extend(["", "## Conflict & Hotspot Notes"])
+        for r in ser:
+            out.append(f"- `{r['id']}` waits on: {', '.join(f'`{x}`' for x in r['serialized_after'])}")
+        for w in hs:
+            out.append(f"- Hotspot `{w['hotspot']}`: {', '.join(f'`{x}`' for x in w['tasks'])} -> `{w['action']}`")
+    if plan.get("warnings"):
+        out.extend(["", f"- Warnings: {', '.join(plan['warnings'])}"])
+    return out
 
 
 def render_dry_run_card(plan: Dict[str, Any]) -> str:

@@ -589,6 +589,38 @@ class TestCLISmoke(unittest.TestCase):
                     self.assertIn("mkdir -p", line, f"{readme_name}:{idx} missing mkdir -p before cp -R")
                     self.assertLess(line.index("mkdir -p"), line.index("cp -R"), f"{readme_name}:{idx} bad order")
 
+    def test_conflict_release_edges_router_hotspot_and_md_notes(self) -> None:
+        tasks = [
+            {
+                "id": "t1", "tier": "T3", "ev": 7.0, "p50_min": 2.0, "p90_min": 4.0,
+                "write_scope": ["src/app/router.py"], "gates_mounted": True,
+            },
+            {
+                "id": "t2", "tier": "T3", "ev": 7.0, "p50_min": 2.0, "p90_min": 4.0,
+                "write_scope": ["src/app/router.py"], "gates_mounted": True,
+            },
+            {
+                "id": "t3", "tier": "T3", "ev": 6.0, "p50_min": 3.0, "p90_min": 6.0,
+                "write_scope": ["src/app/router_utils.py"], "gates_mounted": True,
+            },
+        ]
+        plan = si.run_plan(tasks, mode="speed", endless_quota=True)
+        by_id = {r["id"]: r for r in plan["execution_plan"]}
+        self.assertEqual(by_id["t1"]["serialized_after"], [])
+        self.assertEqual(by_id["t2"]["serialized_after"], ["t1"])
+        self.assertEqual(by_id["t3"]["serialized_after"], [])
+        self.assertEqual(plan["summary"]["conflict_serialized_tasks"], 1)
+        # Conflict chain t1 (4m) -> t2 (4m) = 8m exceeds longest standalone task t3 (6m)
+        self.assertEqual(plan["estimated_critical_path_p90_min"], 8.0)
+        # router.py is detected as a hotspot; router_utils.py is not (non-hotspot merges first)
+        self.assertEqual(len(plan["shared_hotspot_warnings"]), 1)
+        self.assertEqual(plan["shared_hotspot_warnings"][0]["tasks"], ["t1", "t2"])
+        self.assertEqual(plan["merge_order"], ["t3", "t1", "t2"])
+        md = si.render_plan_md(plan)
+        self.assertIn("## Conflict & Hotspot Notes", md)
+        self.assertIn("`t2` waits on: `t1`", md)
+        self.assertIn("Hotspot `router`: `t1`, `t2` -> `serialize_merge`", md)
+
 
 if __name__ == "__main__":
     unittest.main()

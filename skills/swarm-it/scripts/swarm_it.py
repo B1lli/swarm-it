@@ -2864,6 +2864,7 @@ def run_plan(
         "hold_list": held_tasks,
         "pool_allocation": pool_summary,
     }
+    _ops.annotate_conflict_deps(plan_out)
     plan_out["merge_order"] = _ops.compute_merge_order(plan_out)
     if goal_eval["active"]:
         plan_out["goal"] = {
@@ -2939,8 +2940,9 @@ def render_plan_md(plan: Dict[str, Any]) -> str:
                 f"| `{h['id']}` | `{h['tier']}` | `{h['reason']}` | "
                 f"{h['p50_min']}/{h['p90_min']} | `{h['window_fit']}` |"
             )
-    if plan["warnings"]:
-        lines.extend(["", f"- Warnings: {', '.join(plan['warnings'])}"])
+    notes = _ops.render_plan_notes(plan)
+    if notes:
+        lines.extend(notes)
     return "\n".join(lines) + "\n"
 
 

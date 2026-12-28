@@ -9,10 +9,11 @@ import math
 import os
 import pathlib
 import re
+import subprocess
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 try:
     import fcntl
@@ -141,6 +142,31 @@ def loads_json_strict(text: str) -> Any:
 
 def read_json_strict(path: str) -> Any:
     return loads_json_strict(pathlib.Path(path).read_text(encoding="utf-8"))
+
+
+_WIN_CMD_META_RE = re.compile(r'[\s"&|<>^()]')
+
+
+def _win_cmd_quote(arg: str) -> str:
+    if not arg:
+        return '""'
+    q = subprocess.list2cmdline([arg])
+    if _WIN_CMD_META_RE.search(arg) and not q.startswith('"'):
+        return '"' + re.sub(r"(\\+)$", r"\1\1", q) + '"'
+    return q
+
+
+def wrap_win_cmd(cmd: Sequence[str], *, is_windows: Optional[bool] = None) -> Union[List[str], str]:
+    """Wrap Windows .cmd/.bat calls with COMSPEC /d /s /c to skip AutoRun hooks (stdin-safe)."""
+    args = [str(x) for x in cmd]
+    win = (os.name == "nt") if is_windows is None else is_windows
+    if not win or not args or os.path.splitext(args[0])[1].lower() not in (".cmd", ".bat"):
+        return args
+    if any(ch in a for a in args for ch in ("\x00", "\r", "\n")):
+        raise ValueError("control character disallowed in Windows command argument")
+    comspec = (os.environ.get("COMSPEC") or "cmd.exe").strip('"')
+    inner = " ".join(_win_cmd_quote(a) for a in args)
+    return f'"{comspec}" /d /s /c "{inner}"'
 
 
 def _fsync_dir(dir_path: pathlib.Path) -> None:

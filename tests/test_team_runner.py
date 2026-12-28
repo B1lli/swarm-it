@@ -208,6 +208,61 @@ class TestTeamRunnerUnit(unittest.TestCase):
                     pass
             self.assertFalse(alive, f"guard child process survived parent SIGKILL (pid={cpid})")
 
+    def test_wrap_win_cmd_disables_autorun_and_preserves_spaces_and_stdin(self) -> None:
+        from unittest import mock as um
+
+        io_mod = ts._io
+        with um.patch.dict(os.environ, {"COMSPEC": r"C:\Windows\System32\cmd.exe"}):
+            for ext in (".cmd", ".CMD", ".bat", ".BAT"):
+                cmd_path = rf"C:\Program Files (x86)\My Tools\cli{ext}"
+                wrapped = io_mod.wrap_win_cmd([cmd_path, "-C", r"C:\work dir\repo", "a&b"], is_windows=True)
+                self.assertIsInstance(wrapped, str)
+                assert isinstance(wrapped, str)
+                self.assertTrue(wrapped.startswith(r'"C:\Windows\System32\cmd.exe" /d /s /c "'))
+                self.assertIn(f'"{cmd_path}"', wrapped)
+                self.assertIn(r'"C:\work dir\repo"', wrapped)
+                self.assertIn('"a&b"', wrapped)
+            with self.assertRaises(ValueError):
+                io_mod.wrap_win_cmd([r"C:\tools\cli.cmd", "bad\narg"], is_windows=True)
+            for untouched in (
+                [r"C:\tools\codex.exe", "--help"],
+                [r"C:\tools\swarm_it_team.py", "quota"],
+                ["git", "status"],
+            ):
+                self.assertEqual(io_mod.wrap_win_cmd(untouched, is_windows=True), untouched)
+            self.assertEqual(
+                io_mod.wrap_win_cmd([r"/tmp/dir with space/cli.cmd", "--help"], is_windows=False),
+                [r"/tmp/dir with space/cli.cmd", "--help"],
+            )
+
+        if os.name == "nt":
+            with tempfile.TemporaryDirectory(prefix="swarm win space ") as tmp:
+                spaced = pathlib.Path(tmp) / "sub dir (v1)"
+                spaced.mkdir(parents=True)
+                worker = spaced / "echo stdin.py"
+                worker.write_text(
+                    "import json, os, sys\n"
+                    "print(json.dumps({'stdin': sys.stdin.read(), 'arg': sys.argv[1], "
+                    "'cmdline': os.environ.get('CMDCMDLINE', '')}))\n"
+                    "raise SystemExit(7)\n",
+                    encoding="utf-8",
+                )
+                wrapper = spaced / "mock cli.cmd"
+                wrapper.write_text(
+                    f'@echo off\r\n"{sys.executable}" -B "{worker}" %*\r\n', encoding="utf-8"
+                )
+                payload = '{"swarm_status":"done","note":"line1"}\nline2\n'
+                arg_val = "dir with space (ok)"
+                proc = subprocess.run(
+                    io_mod.wrap_win_cmd([str(wrapper), arg_val]),
+                    input=payload, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(proc.returncode, 7, proc.stderr)
+                parsed = json.loads(proc.stdout)
+                self.assertEqual(parsed["stdin"], payload)
+                self.assertEqual(parsed["arg"], arg_val)
+                self.assertIn("/d", parsed["cmdline"].lower())
+
     def test_stale_telemetry_guard_trips_on_frozen_or_missing_probe(self) -> None:
         from unittest import mock as um
         with tempfile.TemporaryDirectory(prefix="swarm-stale-") as tmp:

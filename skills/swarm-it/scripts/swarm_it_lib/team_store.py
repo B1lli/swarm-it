@@ -1340,7 +1340,7 @@ def run_verify_profile(
         env.update({"HOME": empty_home, "USERPROFILE": empty_home, "PYTHONDONTWRITEBYTECODE": "1"})
         try:
             proc = subprocess.Popen(
-                argv, cwd=cwd, env=env, shell=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                _io.wrap_win_cmd(argv), cwd=cwd, env=env, shell=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 start_new_session=(os.name != "nt"),
                 creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
             )

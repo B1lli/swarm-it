@@ -60,7 +60,7 @@ def _run_guard(argv: Sequence[str]) -> int:
     if len(argv) < 2:
         return 2
     with open(argv[0], "rb") as pfh:
-        proc = subprocess.Popen(list(argv[1:]), stdin=pfh, start_new_session=(os.name != "nt"))
+        proc = subprocess.Popen(_io.wrap_win_cmd(argv[1:]), stdin=pfh, start_new_session=(os.name != "nt"))
     done = threading.Event()
 
     def _watch() -> None:
@@ -121,7 +121,7 @@ def resolve_agent_bin(agent: str, explicit: Optional[str] = None) -> Tuple[str, 
 def _probe_help(agent_bin: str, agent: str, env: Dict[str, str]) -> str:
     args = [agent_bin, "exec", "--help"] if agent == "codex" else [agent_bin, "--help"]
     try:
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=5.0, env=env, check=False)
+        proc = subprocess.run(_io.wrap_win_cmd(args), capture_output=True, text=True, timeout=5.0, env=env, check=False)
         return (proc.stdout or "") + "\n" + (proc.stderr or "")
     except (OSError, subprocess.SubprocessError):
         return ""

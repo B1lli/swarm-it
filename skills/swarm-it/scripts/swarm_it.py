@@ -1504,7 +1504,7 @@ def probe_remote_queue_quota(mb_cli: str, timeout_sec: float = 10.0) -> Tuple[Li
               else [expanded, "quota", "status"])
     )
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec, check=False)
+        proc = subprocess.run(_io.wrap_win_cmd(cmd), capture_output=True, text=True, timeout=timeout_sec, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return ([], [f"queue_probe_failed:{type(exc).__name__}"])
     if proc.returncode != 0:

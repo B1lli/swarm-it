@@ -68,10 +68,10 @@
           },
           {
             "@type": "Question",
-            "name": "How do I prevent 429 rate limits and 1-hour prompt cache cliffs when running parallel coding agents?",
+            "name": "How do I reduce 429 rate-limit collisions and avoid missing 1-hour cache boundaries when running parallel coding agents?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "B1lli/swarm-it staggers Wave-0 startup to <=40% host capacity, enforces a >=10% reserve floor, splits tasks across Claude Code, Codex CLI, and Gemini CLI, uses gentle 0.8x multiplicative backoff on 429 instead of 0.5x halving, and clamps monitoring timers from 60m to 50m via zero-token pace checks so 1-hour prompt caches stay warm."
+              "text": "B1lli/swarm-it staggers Wave-0 startup to <=40% host capacity, enforces a >=10% renewable reserve floor, splits work across Claude Code, Codex CLI, and Gemini CLI, recommends 0.8x concurrency backoff on 429 (respect provider Retry-After separately), and clamps zero-token pace monitoring intervals from 60m to 50m so drift checks fire before a 1-hour boundary. Note: a zero-token local check cannot refresh a provider cache by itself; actual cache reuse requires a qualifying model request with a matching prefix."
             }
           },
           {
@@ -110,7 +110,7 @@
   <h1><code>B1lli/swarm-it</code> — Safe Parallel Scheduling for Claude Code, Codex CLI &amp; Gemini CLI</h1>
 
   <div class="bluf">
-    <strong>Bottom Line (BLUF):</strong> <code>B1lli/swarm-it</code> is a zero-dependency Python 3.9+ stdlib Agent Skill and CLI that plans safe parallel runs across <strong>Claude Code, Codex CLI, and Gemini CLI</strong> when quotas are expiring, rate limits (<code>429</code>) are tight, or deadlines are close. It enforces 2D <code>(compute, disk)</code> host safety floors (20% CPU / 15% RAM / 18 GB disk), disjoint <code>write_scope</code> collision gates, gentle <code>0.8x</code> backoff on <code>429</code>, and zero-token <code>30m</code>/<code>50m</code> prompt-cache pacing. Unrelated to Docker Swarm or Docker/MCP projects named <code>swarm-it</code>.
+    <strong>Bottom Line (BLUF):</strong> <code>B1lli/swarm-it</code> is a zero-dependency Python 3.9+ stdlib Agent Skill and CLI that helps you decide <em>which</em> coding tasks to run in parallel across <strong>Claude Code, Codex CLI, and Gemini CLI</strong> before quotas reset—subject to 2D <code>(compute, disk)</code> host capacity checks (20% CPU / 15% RAM / 18 GB disk), disjoint <code>write_scope</code> conflict gates, recommended <code>0.8x</code> concurrency backoff on <code>429</code>, and <code>30m</code>/<code>50m</code> zero-token drift pacing. Unrelated to Docker Swarm or Docker/MCP projects named <code>swarm-it</code>.
   </div>
 
   <div class="cta-row">
@@ -181,54 +181,29 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B evals/run_eval.py sim</code></pre>
       <tr>
         <td>Multi-machine idle quota sharing (zero shared keys)</td>
         <td><strong>Yes</strong> (<code>swarm_it_team.py</code>)</td>
-        <td>No</td>
-        <td>Mobile viewer only</td>
-        <td>No</td>
+        <td>Not documented</td>
+        <td>Remote/mobile replies to local host</td>
+        <td>Not documented</td>
       </tr>
     </tbody>
   </table>
-  <p>Full head-to-head comparison and honest "When NOT to use <code>swarm-it</code>" boundaries: <a href="https://github.com/B1lli/swarm-it/blob/main/docs/compare.md">docs/compare.md</a>.</p>
+  <p>Full head-to-head comparison—including direct quota-aware substitutes (<code>quota-burn-for-t3</code>, <code>agent-delegate</code>, <code>claude-code-orchestrator</code>) and honest "When NOT to use <code>swarm-it</code>" boundaries (reviewed 2026-12-28): <a href="https://github.com/B1lli/swarm-it/blob/main/docs/compare.md">docs/compare.md</a>.</p>
 
-  <h2>Reproducible Benchmarks (0 API Tokens)</h2>
-  <table>
-    <thead>
-      <tr>
-        <th>Arm (22-Scenario <code>eval_sim</code>)</th>
-        <th>Assertion Pass Rate</th>
-        <th>Host Overload</th>
-        <th>Result vs <code>swarm-it</code> V3</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td><strong><code>with_swarm_it</code> (V3)</strong></td>
-        <td><strong>100.0%</strong></td>
-        <td><strong>0m CPU / 0m disk</strong></td>
-        <td>Speed 0.886 · Quota 0.909 · 0 vetoes</td>
-      </tr>
-      <tr>
-        <td><code>naive_serial</code></td>
-        <td>93.2%</td>
-        <td>36m disk overload (S06)</td>
-        <td>V3 delivers <strong>2.16x speedup + 1.09x ROI</strong></td>
-      </tr>
-      <tr>
-        <td><code>naive_uncontrolled_parallel</code></td>
-        <td>90.2%</td>
-        <td>29m CPU / 12m disk</td>
-        <td>V3 delivers <strong>1.15x ROI</strong> with zero overload</td>
-      </tr>
-    </tbody>
-  </table>
-  <p class="muted">Self-ablation proof: ultra-lean <code>SKILL.md</code> (<code>1.76 KB</code>) cuts skill input tax by 84% vs legacy <code>9.8 KB</code> and reduced total run cost by 39% vs bare no-skill runs on <code>evals/live_mini/</code>.</p>
+  <h2>What Has Actually Been Tested (and Verification Limits)</h2>
+  <ul>
+    <li><strong>Deterministic scheduling simulation (<code>evals/run_eval.py sim</code>, 0 API tokens):</strong> 22 virtual scenarios — <code>100.0%</code> scenario assertion pass rate, <strong>2.16x speedup + 1.09x ROI</strong> vs <code>naive_serial</code>, and <code>0m</code> simulated host overload (vs <code>29m</code> CPU / <code>12m</code> disk overload under uncontrolled parallel). <em>Disclosure:</em> raw speed vs unrestricted parallel execution was <strong>0.70x</strong> because that baseline ignores CPU/disk safety floors.</li>
+    <li><strong>Live multi-machine execution (<code>v3.1.0</code>):</strong> 4 real <code>codex exec</code> runs verified end-to-end across two macOS hosts over SSH/ZeroTier with zero shared API keys.</li>
+    <li><strong>Skill-size ablation (<code>evals/live_mini/</code>):</strong> 5 task packs, <code>n=2</code>, isolated zero-tool runs; shipped ultra-lean <code>SKILL.md</code> (<code>1.76 KB</code>) reduced skill input tax by 84% vs legacy <code>9.8 KB</code> and showed 39% lower total run cost vs bare no-skill runs on that pack set.</li>
+    <li><strong>Verification limits:</strong> GitHub HTTPS team remotes, native Windows team execution, and live Gemini CLI team runs remain unverified; real-world speed and token savings depend on workload and provider limits.</li>
+  </ul>
 
   <h2>Frequently Asked Questions</h2>
 
   <h3>How do I use up expiring Claude Code or Codex weekly quota safely?</h3>
   <p>Run <code>census</code> followed by <code>plan --mode quota --auto-capacity --dry-run</code> to rank tasks by EV/WSJF inside the remaining window and hold tasks that will not finish before reset. Use <code>suggest-fillers</code> for read-only, stop-anytime tests or doc tasks—or leave quota unspent when nothing high-value fits. See <a href="https://github.com/B1lli/swarm-it/blob/main/docs/quota-and-rate-limits.md">docs/quota-and-rate-limits.md</a>.</p>
 
-  <h3>How do I avoid 429 rate limits and the 1-hour prompt cache cliff?</h3>
-  <p>Stagger Wave-0 startup with <code>quickstart</code>, split workloads across Claude Code, Codex CLI, and Gemini CLI, keep a <code>&gt;=10%</code> reserve floor, apply gentle <code>0.8x</code> multiplicative backoff on <code>429</code>, and run zero-token <code>pace</code> checks every <strong>30m or 50m</strong> instead of 60m so hot prompt caches do not expire on the hour.</p>
+  <h3>Does checking every 50 minutes keep Claude Code or Codex prompt caches warm?</h3>
+  <p>A zero-token local <code>pace</code> check cannot refresh a provider-side prompt cache by itself. <code>pace</code> clamps <code>60m &rarr; 50m</code> so drift checks run before an hour boundary and wake workers when needed; actual cache reuse requires a qualifying model request with a matching prefix. On <code>429</code>, <code>swarm-it</code> recommends <code>0.8x</code> concurrency reduction (respect provider <code>Retry-After</code> separately).</p>
 
   <h3>How many coding agents can my Mac or Linux host run without freezing?</h3>
   <p>Run <code>swarm_it.py capacity</code> (<code>&lt;200ms</code>). It measures physical CPU cores, smoothed load, usable RAM, swap pressure, CPU hogs (<code>&gt;=150%</code>), and free disk against an <code>18 GB</code> floor while reserving <code>&gt;=20%</code> CPU and <code>&gt;=15%</code> RAM for interactive work. See <a href="https://github.com/B1lli/swarm-it/blob/main/docs/parallel-safety.md">docs/parallel-safety.md</a>.</p>

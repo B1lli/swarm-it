@@ -1,6 +1,6 @@
 # Safe Parallel Coding Agents on macOS & Linux: CPU/RAM/Disk Limits, Write Conflicts & Multi-Machine Quota Sharing
 
-**Short answer (BLUF):** Before spawning parallel **Claude Code, Codex CLI, or Gemini CLI** sessions, run `swarm_it.py capacity` (`<200ms`) to compute safe host concurrency from **orthogonal 2D `(compute, disk)` probes**—reserving `>=20%` CPU, `>=15%` RAM, and **`18 GB` free disk** so test runners and build artifacts never freeze your machine. Use Gate 3 disjoint `write_scope` + `verify-scope` to prevent Git file collisions without Docker, and use `swarm_it_team.py` to share idle quota across two laptops or a small team via a plain JSON Git repo with **zero shared API keys or passwords**.
+**Short answer (BLUF):** Before spawning parallel **Claude Code, Codex CLI, or Gemini CLI** sessions, run `swarm_it.py capacity` (`<200ms`) to compute a safe concurrency cap from **orthogonal 2D `(compute, disk)` probes**—reserving `>=20%` CPU, `>=15%` RAM, and **`18 GB` free disk** to reduce swap thrashing and disk exhaustion from child test runners (a pre-flight snapshot cannot guarantee against runaway processes started afterward). Use Gate 3 disjoint `write_scope` + post-flight `verify-scope` to reduce Git file collisions without Docker, and use `swarm_it_team.py` to share idle quota across two laptops or a small team via a plain JSON Git repo with **zero shared API keys or passwords**.
 
 ---
 

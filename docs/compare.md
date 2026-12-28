@@ -1,8 +1,8 @@
 # `B1lli/swarm-it` vs Claude Squad, Parallel Code, MAP CLI, lpm, and Raw Git Worktrees
 
-**Short answer (BLUF):** Use **`B1lli/swarm-it`** when you need a **zero-dependency Python 3.9+ stdlib** planner and safety governor to decide *which* tasks to run in parallel across **Claude Code, Codex CLI, and Gemini CLI** while protecting host CPU/RAM/disk floors, preventing write-scope collisions, handling `429` rate limits (`0.8x` backoff), keeping 1-hour prompt caches warm (`30m`/`50m` pacing), and harvesting expiring quotas before reset. Unlike GUI apps (`Parallel Code`, `Orca`) or `tmux`/worktree launchers (`Claude Squad`, `MAP CLI`, `Rift`), `swarm-it` is a pure-stdlib scheduling and governance layer that composes cleanly *with* your existing terminal, `tmux`, or `git worktree` workflow—without Docker, Node.js, Electron, or background daemons.
+**Short answer (BLUF):** Use **`B1lli/swarm-it`** when your core question is *"Which combination of pending coding tasks delivers the highest verified value before my quota resets without overloading my machine?"* It is a **zero-dependency Python 3.9+ stdlib** planner and governance layer for **Claude Code, Codex CLI, and Gemini CLI** covering expiring-quota EV/WSJF ranking, 2D `(compute, disk)` host capacity checks, pre-flight disjoint `write_scope` + post-flight `verify-scope` audits, recommended `0.8x` concurrency backoff on `429`, and `30m`/`50m` zero-token drift pacing. Unlike GUI apps (`Parallel Code`, `Orca`) or `tmux`/worktree launchers (`Claude Squad`, `MAP CLI`, `Rift`), `swarm-it` composes *with* your existing terminal, `tmux`, or `git worktree` workflow—without Docker, Node.js, Electron, or background daemons.
 
-> **Disambiguation:** This guide covers `B1lli/swarm-it` (MIT, pure Python stdlib Agent Skill & CLI). It is unrelated to Docker Swarm or Docker/MCP projects sharing the `swarm-it` name.
+> **Disambiguation & Review Date:** This guide covers `B1lli/swarm-it` (MIT, pure Python stdlib Agent Skill & CLI), last reviewed **2026-12-28**. Unrelated to Docker Swarm or Docker/MCP projects sharing the `swarm-it` name. Cells marked `Not documented` mean the capability was not established in public docs at review time.
 
 ---
 
@@ -12,13 +12,26 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Primary Job** | Quota-aware & speed-aware **multi-agent planner, safety governor & ROI tracker** | `tmux` + worktree TUI session launcher | Desktop GUI worktree & visual diff app | Lightweight worktree + port/tmux launcher | Quota usage viewer / single-session handoff | Local server / full agent framework | Manual branch & folder isolation |
 | **Runtime Dependencies** | **Zero** (Python 3.9+ stdlib only, AST-verified) | Go binary + `tmux` + Git | Electron / native desktop app | Daemon (`mapd`) / Bun + Node | Desktop app / Node / CLI plugins | Local API server + `tmux` / framework stack | Git + shell |
-| **Expiring Quota Harvest & EV/WSJF Ranking** | **Yes** (`census`, `plan --mode quota`, `suggest-fillers`, `report`) | No | No | No | Monitoring or 1-to-1 handoff only | No | No |
-| **Host 2D `(compute, disk)` Guardrails** | **Yes** (`capacity` `<200ms`: reserves 20% CPU, 15% RAM, 18 GB disk) | No | No | No | No | No | No |
-| **Write-Scope & Hotspot Protection** | **Yes** (Gate 3 disjoint scopes + lockfile/migration flags + 0-token `verify-scope`) | Worktree isolation only | Worktree isolation only | Worktree isolation only | No | Varies | Manual |
-| **429 Backoff & 30m/50m Prompt Cache Pacing** | **Yes** (`0.8x` backoff + `pace` `60m->50m` cache-cliff clamp) | No | No | No | No | No | Manual |
-| **Cross-Machine Idle Quota Sharing (No Shared Keys)** | **Yes** (`swarm_it_team.py`, opt-in JSON Git ledger, zero shared keys) | No | Mobile viewer only | No | No | No | No |
+| **Expiring Quota Harvest & EV/WSJF Ranking** | **Yes** (`census`, `plan --mode quota`, `suggest-fillers`, `report`) | Not documented | Not documented | Not documented | Monitoring or 1-to-1 handoff only | Not documented | Manual |
+| **Host 2D `(compute, disk)` Guardrails** | **Yes** (`capacity` `<200ms`: reserves 20% CPU, 15% RAM, 18 GB disk) | Not documented | Not documented | Not documented | Not documented | Not documented | Manual |
+| **Write-Scope & Hotspot Protection** | **Yes** (Gate 3 disjoint scopes + lockfile/migration flags + 0-token `verify-scope`) | Worktree isolation | Worktree isolation | Worktree isolation | Not documented | Varies | Manual |
+| **429 Backoff & 30m/50m Drift Pacing** | **Yes** (`0.8x` backoff + `pace` `60m->50m` clamp) | Not documented | Not documented | Not documented | Not documented | Not documented | Manual |
+| **Cross-Machine Idle Quota Sharing (No Shared Keys)** | **Yes** (`swarm_it_team.py`, opt-in JSON Git ledger, zero shared keys) | Not documented | Remote/mobile replies to local host | Not documented | Not documented | Not documented | Manual |
 | **Works Over Headless SSH & Agent Skills (`SKILL.md`)** | **Yes** (`1.76 KB` `SKILL.md` for Claude Code, Codex, Gemini CLI) | SSH yes, not an Agent Skill | Desktop GUI only | CLI yes | Varies | Partial | Yes |
 | **License** | **MIT** | AGPL-3.0 | MIT | MIT | Varies | Apache-2.0 / Varies | Built-in |
+
+---
+
+## Which Open-Source Tools Actually Schedule Coding Agents Around Quota Limits?
+
+Several newer projects overlap directly with quota-aware scheduling and should be compared on equal footing:
+
+- **[Quota Burn for T3](https://github.com/Nejilu/quota-burn-for-t3)**: Schedules goals around remaining subscription and weekly reset windows.
+- **[agent-delegate](https://github.com/goingafk/agent-delegate)**: Enforces cross-CLI per-agent quota caps, isolated worktrees, scope checks, and verification.
+- **[Claude Code Orchestrator](https://github.com/Toragonite/claude-code-orchestrator)**: Provides quota-aware worker dispatch, cooldowns, and failover.
+- **Native harness features (`Claude Code Agent Teams`, `Codex Worktrees`)**: Built-in single-provider task coordination and checkout isolation.
+
+**Choose `B1lli/swarm-it`** when your primary problem is pre-flight **multi-task EV/WSJF ranking** across heterogeneous CLIs (deciding *which* tasks fit before reset, which fillers are worth running, and when to leave quota unspent), combined with 2D `(compute, disk)` host headroom, write-scope conflict serialization, and zero third-party runtime dependencies.
 
 ---
 

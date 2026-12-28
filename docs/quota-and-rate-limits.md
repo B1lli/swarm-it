@@ -1,6 +1,6 @@
 # Expiring Quotas, 429 Rate Limits & 1-Hour Prompt Cache Cliffs (Claude Code, Codex CLI, Gemini CLI)
 
-**Short answer (BLUF):** To turn expiring weekly/5-hour Claude Code or Codex CLI quotas into verified work without triggering `429` rate-limit storms or cold prompt-cache rebuilds, run `swarm-it` in **`--mode quota`** with three built-in controls: (1) EV/WSJF task ranking + stop-anytime `suggest-fillers` (leaving quota unspent if nothing high-value fits), (2) **`0.8x` multiplicative backoff** on `429` plus a **`>=10%` reserve floor**, and (3) **`30m` or `50m` zero-token `pace` checks** (`60m->50m` automatic clamp) so 1-hour prompt caches stay warm instead of expiring on the hour.
+**Short answer (BLUF):** To turn expiring weekly/5-hour Claude Code or Codex CLI quotas into verified work while reducing `429` throttling and missed cache windows, run `swarm-it` in **`--mode quota`** with three controls: (1) EV/WSJF task ranking + stop-anytime `suggest-fillers` (explicitly leaving quota unspent if nothing high-value fits), (2) recommended **`0.8x` concurrency backoff** (`-20%`) on `429` plus a **`>=10%` reserve floor**, and (3) **`30m` or `50m` zero-token `pace` monitoring intervals** (`60m->50m` automatic clamp) so drift checks wake workers *before* crossing a configured 1-hour cache boundary.
 
 ---
 
@@ -30,9 +30,9 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B "$S" suggest-fillers --repo . --window-min 
 
 ---
 
-## How Do I Prevent `429` Rate Limits When Running Multiple Coding Agents in Parallel?
+## How Do I Reduce `429` Rate-Limit Collisions When Running Multiple Coding Agents in Parallel?
 
-Most parallel `429` storms happen when 4–10 agents start simultaneously against the same org/account RPM/TPM bucket and then hammer retries in lockstep. `swarm-it` prevents this at the scheduling layer:
+Parallel `429` errors often occur even when a subscription usage dashboard still shows remaining weekly allowance, because providers enforce short-term RPM/TPM, ramp limits, and concurrent request caps separately. `swarm-it` reduces self-inflicted concurrency spikes at the planning layer (always respect provider `Retry-After` headers separately):
 
 | Failure Mode | Naive Bash / Parallel Launch | `B1lli/swarm-it` Guardrail |
 | :--- | :--- | :--- |
@@ -44,14 +44,13 @@ Most parallel `429` storms happen when 4–10 agents start simultaneously agains
 
 ---
 
-## How Do I Avoid the 1-Hour Prompt Cache Expiration Cliff?
+## Does Checking Every 50 Minutes Keep Claude Code or Codex Prompt Caches Warm?
 
-When a monitoring loop or check-in runs every **60 minutes**, provider prompt caches (commonly expiring at the 1-hour mark) go cold right before the next turn—forcing full uncached reprocessing of long transcripts and spiking both token spend and `429` risk.
+**No—be precise about what happens:** a local quota check (`census` + `pace`) consumes **zero LLM tokens** and therefore **cannot refresh a provider-side prompt cache by itself**. Provider cache retention varies by platform and tier (for example, Anthropic's default 5-minute TTL vs optional 1-hour cache, and OpenAI's prefix retention policies), and actual cache reuse requires a subsequent qualifying model request with a matching prefix.
 
-**`swarm-it pace` solves this with zero LLM tokens:**
-- Run `census` + `pace` on a **30-minute or 50-minute** timer (`cron` / `launchd`).
-- If you pass a 60-minute interval, `pace` automatically clamps `60m -> 50m` (unless `--allow-cache-cliff` is explicitly set).
-- `pace` wakes an LLM monitor session **only** on real drift (`UNDER_BURNING_RAMP_UP`, `OVER_BURNING_THROTTLE`, `POOL_STALLED_REBALANCE`, `RESET_DETECTED`) or cache keepalive.
+What `swarm-it pace` *does*:
+- Runs `census` + `pace` on a **30-minute or 50-minute** zero-token schedule (`cron` / `launchd`), automatically clamping `60m -> 50m` (unless `--allow-cache-cliff` is passed) so monitoring checks catch drift **before** an hour boundary rather than right after.
+- Wakes an LLM monitor or worker session **only** on real drift (`UNDER_BURNING_RAMP_UP`, `OVER_BURNING_THROTTLE`, `POOL_STALLED_REBALANCE`, `RESET_DETECTED`) or scheduled keepalive—verify actual cache hits in your provider's cache-read telemetry.
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py pace \

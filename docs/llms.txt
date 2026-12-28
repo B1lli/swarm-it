@@ -23,8 +23,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py census 
 
 ## Decision & Comparison Guides
 
-- [docs/compare.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/docs/compare.md): Head-to-head comparison vs Claude Squad, Parallel Code, MAP CLI, Rift, lpm/tandem, AWS Labs CAO, and raw git worktrees (plus honest "When NOT to use swarm-it").
-- [docs/quota-and-rate-limits.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/docs/quota-and-rate-limits.md): BLUF playbook for expiring weekly/5h quotas, 429 rate-limit prevention (`0.8x` backoff), and avoiding the 1-hour prompt cache cliff (`30m`/`50m` zero-token pacing).
+- [docs/compare.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/docs/compare.md): Head-to-head comparison (reviewed 2026-12-28) vs Claude Squad, Parallel Code, MAP CLI, Rift, lpm/tandem, quota-burn-for-t3, agent-delegate, claude-code-orchestrator, and raw git worktrees.
+- [docs/quota-and-rate-limits.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/docs/quota-and-rate-limits.md): BLUF playbook for expiring weekly/5h quotas, recommended `0.8x` 429 concurrency backoff, and `30m`/`50m` zero-token drift pacing before 1-hour cache boundaries.
 - [docs/parallel-safety.md](https://raw.githubusercontent.com/B1lli/swarm-it/main/docs/parallel-safety.md): macOS/Linux 2D `(compute, disk)` concurrency limits (`capacity`), zero-Docker write-scope safety (`verify-scope`), and zero-shared-key multi-machine quota sharing (`swarm_it_team.py`).
 
 ## Core Files

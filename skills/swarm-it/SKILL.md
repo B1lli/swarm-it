@@ -33,8 +33,8 @@ via `PYTHONDONTWRITEBYTECODE=1 python3 -B` (Python 3.9+ stdlib; 12 commands).
 1. `doctor` (`<300ms`) on a new host.
 2. Opt. `goal_contract` (`upper_goal`, `primary_metric`,
    `non_regression_guardrails`); ask `<=2` Qs w/ defaults.
-3. `quickstart` (1-4 tasks, `<=40%`) + `profile`, opt. `census`,
-   `plan --auto-capacity --running-tasks <ids>`.
+3. `quickstart` (1-4, `<=40%`; opt. `--harvest fast`: local metadata as plain
+   text) + `profile`, opt. `census`, `plan --auto-capacity --running-tasks <ids>`.
 4. `governor decide`; `pace` every `30m/50m` (avoid `60m` cache cliff).
 5. Close: `verify-scope` + `report --card --append-ledger`.
 

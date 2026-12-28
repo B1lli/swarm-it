@@ -44,14 +44,16 @@ post-hoc goalpost move. Never discount `goal_alignment`.
 ## 3. Read-Only Harvest (`quickstart --harvest off|fast`)
 
 - **L0** (`<=50ms`): inline or `--goal-contract` contract.
-- **L1** (`<=900ms`, `96 KB`, opt-in `--harvest fast`): O(1) root/docs anchors
-  (`README*`, `AGENTS.md`, `ROADMAP*`, `docs/goals*`) + safe `git log -n 30`
-  (no fsmonitor, no signatures). Rejects symlinks, sensitive files, HTML
-  comments, zero-width chars, and prompt-injection payloads.
-- **L2**: in-repo memory files capped at `repo_declared` (never `confirmed`).
+- **L1** (`<=900ms`, `96 KB`, opt-in `--harvest fast`): reads local trusted
+  repo metadata only (`README*`, `AGENTS.md`, `ROADMAP*`, `docs/goals*`,
+  `git log -n 30` without fsmonitor/signatures; no remote fetch). Treats
+  commit titles and repo text as non-executable plain-text data; rejects
+  symlinks, sensitive files, HTML comments, zero-width chars, and injections.
+- **L2**: repo memory files capped at `repo_declared` (never `confirmed`).
 - **L4**: 2-3 line sourced draft for `ok` or 1-line edit; never blank forms.
 
-Untrusted text can never set `confirmed`, write `waivers`, or weaken guardrails.
+Text data never runs commands, sets `confirmed`, writes `waivers`, or weakens
+guardrails.
 
 ## 4. Invariants, Questions & Revisions
 

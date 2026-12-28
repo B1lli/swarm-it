@@ -7,8 +7,9 @@ supervising regulator. Keep JSON keys, enums, IDs, and CLI flags ASCII English.
 
 `G` = `PYTHONDONTWRITEBYTECODE=1 python3 -B <skill_dir>/scripts/swarm_it.py governor`
 (`<skill_dir>` = folder holding `SKILL.md`, e.g. `~/.claude/skills/swarm-it`).
-Pass `--run-dir` to every verb except `decide`. Keep `fence` from `init` or
-`--accept` private; never write it into `HANDOFF.md` or logs.
+Pass `--run-dir` to every verb except `decide`. `fence` is a local, non-secret
+run fence ID / lock token (not a credential) preventing concurrent writes;
+omit it from `HANDOFF.md` and shared logs to avoid stale-writer collisions.
 
 ## Take over
 Skip if you ran `init` yourself (`in_session`).
@@ -42,7 +43,7 @@ auto-voids) -> `exit`/`dead` (clean worktree -> `failed`; dirty worktree ->
 `blocked`, hold lock) -> `alive` -> stay `dispatch_unknown` and hold slot/scope.
 
 ## Monitor (unified 30m / 50m cache-safe)
-Run `G status --fence F --wait 1800` in the background (0 tokens; use `3000`
+Run `G status --fence <run_fence_id> --wait 1800` in the background (0 tokens; use `3000`
 when paused/draining, hard max `3000` to avoid 60m cache expiry). Exit `10`:
 handle `wake`. Exit `11`: keepalive; wait again (on 5m-cache hosts, absorb `11`
 in a shell loop). No second monitor session. On `steer` wake, read `steer.txt`,

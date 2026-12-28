@@ -1,23 +1,37 @@
 # swarm-it
 
-> [English](README.md) · [简体中文](README.zh-CN.md) · [VS Comparison](docs/compare.md) · [Quota, 429 & Cache Guide](docs/quota-and-rate-limits.md) · [Mac/Linux Safety & Team Sharing](docs/parallel-safety.md) · [Web Summary](https://b1lli.github.io/swarm-it/)
+Stop parallel coding agents from colliding on files, triggering 429 storms, or wasting expiring quota.
 
 [![CI](https://github.com/B1lli/swarm-it/actions/workflows/ci.yml/badge.svg)](https://github.com/B1lli/swarm-it/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB.svg)](https://www.python.org/)
-[![Dependencies: Zero](https://img.shields.io/badge/dependencies-zero%20stdlib%20only-brightgreen.svg)]()
-[![macOS: verified](https://img.shields.io/badge/macOS-verified-brightgreen.svg)]()
-[![Windows / WSL: beta](https://img.shields.io/badge/Windows%20%2F%20WSL-beta-yellow.svg)]()
+[![MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/Python%203.9%2B-zero%20deps-3776AB.svg)](https://www.python.org/)
+[![Platform](https://img.shields.io/badge/macOS-verified%20%7C%20Linux%20CI%20%7C%20Win%2FWSL%20beta-brightgreen.svg)]()
 
-[![swarm-it: Worried your quota's going to waste? Swarm it.](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/github_social_preview.png)](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Compare](docs/compare.md) · [Web](https://b1lli.github.io/swarm-it/)
 
-**[▶ Watch 30s Demo (1080p MP4)](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4)** · **[Release v3.0.1](https://github.com/B1lli/swarm-it/releases/tag/v3.0.1)**
+![Without vs With swarm-it: avoid file conflicts and 429s (2.16x sim speedup, 0 collisions)](assets/swarm-it-hero.svg)
 
-**Free & open-source (MIT) · Pure Python 3.9+ stdlib · Zero dependencies**
+```bash
+# 10s read-only check (swap ~/.claude for ~/.codex or ~/.gemini)
+npx skills add B1lli/swarm-it
+PYTHONDONTWRITEBYTECODE=1 python3 -B ~/.claude/skills/swarm-it/scripts/swarm_it.py capacity --format md
+```
 
-`B1lli/swarm-it` is a pure Python 3.9+ stdlib Agent Skill and CLI (no Docker, no Node runtime, no MCP server required). Platform status: **macOS is verified**, Linux runs in CI, and **Windows / WSL support is in beta**.
+| Metric | Result | Baseline / Scope (`eval_sim` 22 scenarios / `live_mini` 5 packs, `n=2`) |
+| :--- | :---: | :--- |
+| Wall-clock speedup | **`2.16x`** | vs `naive_serial` (`16/17` wins; raw vs blind parallel is `0.70x`*) |
+| Collisions & overload | **`0`** | vs `29m` CPU / `12m` disk overload (`naive_uncontrolled_parallel`) |
+| Run cost (`Ultra-Lean`) | **`-39%`** | `$0.035` vs `$0.057` bare run (`SKILL.md` tax `-84%`) |
+| Assertion pass rate | **`100.0%`** | V3 (`0` vetoes) vs `93.2%` serial / `90.2%` blind parallel |
 
-**Worried your quota's going to waste? Swarm it.**
+Platform: **macOS verified | Linux CI | Windows/WSL beta**. Pure Python 3.9+ stdlib, zero deps, MIT.
+*\*Blind parallel ignores CPU/disk safety floors (`EFFECT_FLOOR_BREACH`). Live real-repo A/B bench is pending.*
+
+---
+
+> **[▶ Watch 30s Demo (1080p MP4)](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4)** · **[Release v3.0.1](https://github.com/B1lli/swarm-it/releases/tag/v3.0.1)** · [Quota, 429 & Cache Guide](docs/quota-and-rate-limits.md) · [Mac/Linux Safety & Team Sharing](docs/parallel-safety.md)
+
+**Worried your quota's going to waste? Swarm it.** No Docker, no Node runtime, no MCP server required.
 
 Finish faster when the clock is ticking. Turn expiring reset cards and weekly quotas into high-ROI work instead of letting them clear unused.
 
@@ -82,7 +96,7 @@ Measured on `evals/live_mini/` (5 packs, `n=2`, zero-tool isolated runs):
 | :--- | ---: | ---: | ---: | :--- |
 | Legacy `SKILL.md` | `9.8 KB` | `+3,116 tok` | `$0.060` | Long checklist induced fake-pass claim on `LM01` |
 | `v3.0.0` Slim | `3.2 KB` | `+1,153 tok` (`-63%`) | `$0.042` | Eliminated long-prompt hallucination (`44/44`) |
-| `Ultra-Lean` (`B4`, `v3.0.1`: `1.76 KB`) | `1.55 KB` | **`+501 tok` (`-84%`)** | **`$0.035`** | **`-39%` cheaper than no Skill** (`-82%` shipped size vs `9.8 KB`) |
+| `Ultra-Lean` (`B4`, `v3.0.1`: `1.79 KB`) | `1.55 KB` | **`+501 tok` (`-84%`)** | **`$0.035`** | **`-39%` cheaper than no Skill** (`-82%` shipped size vs `9.8 KB`) |
 | No Skill (bare run) | `0 B` | `+0 tok` | `$0.057` | **`2.5x` redundant thinking tokens** (`8,938` vs `3,584`); R1 `19/22` |
 
 ### What's New in V3 (`v3.0.1`)

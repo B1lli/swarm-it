@@ -1,0 +1,409 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 632" width="1200" height="632"
+  role="img" aria-label="Without vs With swarm-it parallel coding agent comparison">
+  <title>swarm-it: Parallel Agents Without Collisions or Wasted Quota</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#090F1D"/>
+      <stop offset="50%" stop-color="#0D1526"/>
+      <stop offset="100%" stop-color="#0A1220"/>
+    </linearGradient>
+    <radialGradient id="glowL" cx="0.18" cy="0.22" r="0.48">
+      <stop offset="0%" stop-color="#EF4444" stop-opacity="0.13"/>
+      <stop offset="100%" stop-color="#EF4444" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowR" cx="0.82" cy="0.22" r="0.48">
+      <stop offset="0%" stop-color="#14B8A6" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#14B8A6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="leftPanel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1A1018"/>
+      <stop offset="100%" stop-color="#120C14"/>
+    </linearGradient>
+    <linearGradient id="rightPanel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0C1B26"/>
+      <stop offset="100%" stop-color="#0A1520"/>
+    </linearGradient>
+    <linearGradient id="accentTeal" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0D9488"/>
+      <stop offset="100%" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <linearGradient id="accentSky" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="accentAmber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#FBBF24"/>
+    </linearGradient>
+    <linearGradient id="accentEmerald" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="accentRed" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#B91C1C"/>
+      <stop offset="100%" stop-color="#F87171"/>
+    </linearGradient>
+    <style>
+      .sans {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      }
+      .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      }
+    </style>
+  </defs>
+
+  <!-- Outer Frame -->
+  <rect x="1" y="1" width="1198" height="630" rx="20"
+    fill="url(#bg)" stroke="#334155" stroke-width="1.5"/>
+  <rect x="2" y="2" width="1196" height="628" rx="19" fill="url(#glowL)"/>
+  <rect x="2" y="2" width="1196" height="628" rx="19" fill="url(#glowR)"/>
+
+  <!-- Subtle Structural Hairlines -->
+  <g stroke="#1E293B" stroke-width="1" opacity="0.4">
+    <line x1="0" y1="84" x2="1200" y2="84"/>
+    <line x1="600" y1="84" x2="600" y2="502"/>
+  </g>
+
+  <!-- Top Header -->
+  <g transform="translate(32, 22)">
+    <!-- Mini Brand Icon matching assets/icon.svg -->
+    <rect x="0" y="2" width="40" height="40" rx="9"
+      fill="#0F172A" stroke="#334155" stroke-width="1"/>
+    <rect x="7" y="10" width="17" height="4.5" rx="2.25" fill="#14B8A6"/>
+    <rect x="7" y="19.5" width="22" height="4.5" rx="2.25" fill="#38BDF8"/>
+    <rect x="7" y="29" width="14" height="4.5" rx="2.25" fill="#F59E0B"/>
+    <circle cx="30.5" cy="12.25" r="2.25" fill="#5EEAD4"/>
+    <circle cx="30.5" cy="31.25" r="2.25" fill="#FCD34D"/>
+    <path d="M24.5 12.25h3.5m-6.5 19h6.5"
+      stroke="#94A3B8" stroke-width="1.5" stroke-linecap="round"/>
+
+    <text x="54" y="29" class="sans" font-size="24" font-weight="700"
+      fill="#F8FAFC" letter-spacing="-0.4">swarm-it</text>
+    <rect x="164" y="10" width="214" height="24" rx="12"
+      fill="#1E293B" stroke="#334155" stroke-width="1"/>
+    <text x="271" y="26.5" class="mono" font-size="11.5" font-weight="600"
+      fill="#94A3B8" text-anchor="middle">v3.0.1 · stdlib · 0 deps</text>
+
+    <text x="1136" y="28" class="sans" font-size="15.5" font-weight="600"
+      fill="#CBD5E1" text-anchor="end"
+      >Parallel agents without file collisions, 429 storms, or wasted quota</text>
+  </g>
+
+  <!-- LEFT PANEL: Without swarm-it -->
+  <g>
+    <rect x="32" y="102" width="548" height="390" rx="14"
+      fill="url(#leftPanel)" stroke="#EF4444" stroke-opacity="0.52" stroke-width="1.5"/>
+    <path d="M32 116 a14 14 0 0 1 14 -14 h520 a14 14 0 0 1 14 14 v28 h-548 z"
+      fill="#2A1219" fill-opacity="0.92"/>
+    <line x1="32" y1="144" x2="580" y2="144"
+      stroke="#7F1D1D" stroke-opacity="0.65" stroke-width="1"/>
+
+    <!-- Window dots -->
+    <circle cx="54" cy="123" r="5" fill="#EF4444" opacity="0.85"/>
+    <circle cx="71" cy="123" r="5" fill="#F59E0B" opacity="0.45"/>
+    <circle cx="88" cy="123" r="5" fill="#64748B" opacity="0.45"/>
+    <text x="108" y="127.5" class="sans" font-size="13.5" font-weight="700"
+      fill="#FECACA">Without swarm-it</text>
+    <text x="228" y="127.5" class="sans" font-size="12.5"
+      fill="#FDA4AF" opacity="0.85">(blind parallel)</text>
+
+    <rect x="444" y="111" width="122" height="24" rx="6"
+      fill="#450A0A" stroke="#EF4444" stroke-opacity="0.6" stroke-width="1"/>
+    <circle cx="458" cy="123" r="3.5" fill="#F87171">
+      <animate attributeName="opacity" values="1;0.35;1" dur="2.1s" repeatCount="indefinite"/>
+    </circle>
+    <text x="469" y="127" class="mono" font-size="10.5" font-weight="700"
+      fill="#FCA5A5">CONFLICT · 429</text>
+
+    <!-- Terminal prompt -->
+    <text x="52" y="172" class="mono" font-size="12.2" fill="#94A3B8">$</text>
+    <text x="66" y="172" class="mono" font-size="12.2" fill="#E2E8F0"
+      >launch 4 agents --no-scope-lock --no-cap</text>
+
+    <!-- Colliding Agent Lanes -->
+    <g transform="translate(52, 188)">
+      <!-- Lane 1 -->
+      <rect x="0" y="0" width="508" height="28" rx="6"
+        fill="#231219" stroke="#7F1D1D" stroke-opacity="0.55" stroke-width="1"/>
+      <text x="12" y="18.5" class="mono" font-size="11.5" fill="#E2E8F0">agent-1</text>
+      <text x="74" y="18.5" class="mono" font-size="11" fill="#94A3B8">claude</text>
+      <rect x="132" y="7" width="218" height="14" rx="4"
+        fill="#F87171" fill-opacity="0.28" stroke="#F87171" stroke-opacity="0.6" stroke-width="0.8"/>
+      <text x="241" y="17.5" class="mono" font-size="10.2"
+        fill="#FECACA" text-anchor="middle">writing src/auth.py</text>
+      <text x="496" y="18.5" class="mono" font-size="10.5" font-weight="700"
+        fill="#FBBF24" text-anchor="end">WAIT</text>
+
+      <!-- Lane 2 -->
+      <rect x="0" y="34" width="508" height="28" rx="6"
+        fill="#2C1118" stroke="#EF4444" stroke-opacity="0.68" stroke-width="1"/>
+      <text x="12" y="52.5" class="mono" font-size="11.5" fill="#E2E8F0">agent-2</text>
+      <text x="74" y="52.5" class="mono" font-size="11" fill="#94A3B8">codex</text>
+      <rect x="132" y="41" width="218" height="14" rx="4" fill="url(#accentRed)" opacity="0.85"/>
+      <text x="241" y="51.5" class="mono" font-size="10.2" font-weight="700"
+        fill="#FFFFFF" text-anchor="middle">OVERWRITE src/auth.py</text>
+      <text x="496" y="52.5" class="mono" font-size="10.5" font-weight="700"
+        fill="#FCA5A5" text-anchor="end">CLASH</text>
+
+      <!-- Lane 3 -->
+      <rect x="0" y="68" width="508" height="28" rx="6"
+        fill="#2C1118" stroke="#EF4444" stroke-opacity="0.68" stroke-width="1"/>
+      <text x="12" y="86.5" class="mono" font-size="11.5" fill="#E2E8F0">agent-3</text>
+      <text x="74" y="86.5" class="mono" font-size="11" fill="#94A3B8">gemini</text>
+      <rect x="132" y="75" width="218" height="14" rx="4" fill="url(#accentRed)" opacity="0.85"/>
+      <text x="241" y="85.5" class="mono" font-size="10.2" font-weight="700"
+        fill="#FFFFFF" text-anchor="middle">OVERWRITE src/auth.py</text>
+      <text x="496" y="86.5" class="mono" font-size="10.5" font-weight="700"
+        fill="#FCA5A5" text-anchor="end">CLASH</text>
+
+      <!-- Lane 4 -->
+      <rect x="0" y="102" width="508" height="28" rx="6"
+        fill="#261812" stroke="#D97706" stroke-opacity="0.62" stroke-width="1"/>
+      <text x="12" y="120.5" class="mono" font-size="11.5" fill="#E2E8F0">agent-4</text>
+      <text x="74" y="120.5" class="mono" font-size="11" fill="#94A3B8">claude</text>
+      <rect x="132" y="109" width="270" height="14" rx="4"
+        fill="#F59E0B" fill-opacity="0.32" stroke="#F59E0B" stroke-opacity="0.7" stroke-width="0.8"/>
+      <text x="267" y="119.5" class="mono" font-size="10.2"
+        fill="#FDE68A" text-anchor="middle">build + tests (CPU/disk thrash)</text>
+      <text x="496" y="120.5" class="mono" font-size="10.5" font-weight="700"
+        fill="#FCD34D" text-anchor="end">STALL</text>
+    </g>
+
+    <!-- Failure terminal output (column-aligned) -->
+    <g transform="translate(52, 338)">
+      <rect x="0" y="0" width="508" height="84" rx="8"
+        fill="#0D080D" stroke="#7F1D1D" stroke-opacity="0.55" stroke-width="1"/>
+      <text x="14" y="21" class="mono" font-size="11" font-weight="700" fill="#F87171">GIT</text>
+      <text x="64" y="21" class="mono" font-size="11"
+        fill="#FCA5A5">CONFLICT (content): Merge conflict in src/auth.py</text>
+      <text x="14" y="40" class="mono" font-size="11" font-weight="700" fill="#F87171">ERR</text>
+      <text x="64" y="40" class="mono" font-size="11"
+        fill="#FCA5A5">HTTP 429 Too Many Requests (0.5x cliff stall)</text>
+      <text x="14" y="59" class="mono" font-size="11" font-weight="700" fill="#FBBF24">WARN</text>
+      <text x="64" y="59" class="mono" font-size="11"
+        fill="#FDE68A">Host overloaded (CPU/disk floors unguarded)</text>
+      <text x="14" y="75" class="mono" font-size="10.6" fill="#94A3B8">-></text>
+      <text x="64" y="75" class="mono" font-size="10.6"
+        fill="#94A3B8">Rework burns expiring quota before reset</text>
+    </g>
+
+    <!-- Left Bottom Mini Status Chips (no fabricated metrics) -->
+    <g transform="translate(52, 436)">
+      <rect x="0" y="0" width="160" height="40" rx="8"
+        fill="#271117" stroke="#7F1D1D" stroke-opacity="0.65" stroke-width="1"/>
+      <text x="12" y="16" class="sans" font-size="9.5" font-weight="700"
+        fill="#FDA4AF" letter-spacing="0.5">WRITE SCOPE</text>
+      <text x="12" y="32" class="mono" font-size="12" font-weight="700"
+        fill="#FECACA">merge conflict</text>
+
+      <rect x="174" y="0" width="160" height="40" rx="8"
+        fill="#271117" stroke="#7F1D1D" stroke-opacity="0.65" stroke-width="1"/>
+      <text x="186" y="16" class="sans" font-size="9.5" font-weight="700"
+        fill="#FDA4AF" letter-spacing="0.5">RATE LIMIT</text>
+      <text x="186" y="32" class="mono" font-size="12" font-weight="700"
+        fill="#FECACA">429 retry storm</text>
+
+      <rect x="348" y="0" width="160" height="40" rx="8"
+        fill="#261812" stroke="#92400E" stroke-opacity="0.7" stroke-width="1"/>
+      <text x="360" y="16" class="sans" font-size="9.5" font-weight="700"
+        fill="#FCD34D" letter-spacing="0.5">EXPIRING QUOTA</text>
+      <text x="360" y="32" class="mono" font-size="12" font-weight="700"
+        fill="#FDE68A">lost to rework</text>
+    </g>
+  </g>
+
+  <!-- Center VS Badge -->
+  <g transform="translate(600, 297)">
+    <circle cx="0" cy="0" r="21" fill="#0F172A" stroke="#475569" stroke-width="1.5"/>
+    <text x="0" y="5" class="sans" font-size="12" font-weight="800"
+      fill="#E2E8F0" text-anchor="middle" letter-spacing="0.6">VS</text>
+  </g>
+
+  <!-- RIGHT PANEL: With swarm-it -->
+  <g>
+    <rect x="620" y="102" width="548" height="390" rx="14"
+      fill="url(#rightPanel)" stroke="#14B8A6" stroke-opacity="0.62" stroke-width="1.5"/>
+    <path d="M620 116 a14 14 0 0 1 14 -14 h520 a14 14 0 0 1 14 14 v28 h-548 z"
+      fill="#0F2630" fill-opacity="0.95"/>
+    <line x1="620" y1="144" x2="1168" y2="144"
+      stroke="#0F766E" stroke-opacity="0.65" stroke-width="1"/>
+
+    <!-- Window dots -->
+    <circle cx="642" cy="123" r="5" fill="#EF4444" opacity="0.85"/>
+    <circle cx="659" cy="123" r="5" fill="#F59E0B" opacity="0.85"/>
+    <circle cx="676" cy="123" r="5" fill="#10B981" opacity="0.9"/>
+    <text x="696" y="127.5" class="sans" font-size="13.5" font-weight="700"
+      fill="#99F6E4">With swarm-it</text>
+    <text x="794" y="127.5" class="sans" font-size="12.5"
+      fill="#5EEAD4" opacity="0.85">(6-gate scheduler)</text>
+
+    <rect x="1032" y="111" width="122" height="24" rx="6"
+      fill="#042F2E" stroke="#14B8A6" stroke-opacity="0.7" stroke-width="1"/>
+    <circle cx="1046" cy="123" r="3.5" fill="#34D399">
+      <animate attributeName="opacity" values="1;0.45;1" dur="2.1s" repeatCount="indefinite"/>
+    </circle>
+    <text x="1057" y="127" class="mono" font-size="10.5" font-weight="700"
+      fill="#5EEAD4">SAFE · MERGED</text>
+
+    <!-- Terminal prompt -->
+    <text x="640" y="172" class="mono" font-size="12.2" fill="#2DD4BF">$</text>
+    <text x="654" y="172" class="mono" font-size="12.2" fill="#E2E8F0"
+      >swarm_it.py plan --auto-capacity --dry-run</text>
+
+    <!-- Scheduled Wave Lanes (disjoint write_scope) -->
+    <g transform="translate(640, 188)">
+      <!-- Capacity probe badge -->
+      <rect x="0" y="0" width="508" height="22" rx="5"
+        fill="#082026" stroke="#0F766E" stroke-opacity="0.55" stroke-width="1"/>
+      <text x="10" y="15" class="mono" font-size="10.4" font-weight="700" fill="#34D399">OK</text>
+      <text x="32" y="15" class="mono" font-size="10.4"
+        fill="#99F6E4">capacity (&lt;200ms): 2D compute/disk headroom ok, reserve &gt;=10%</text>
+
+      <!-- Wave 0 label -->
+      <text x="2" y="39" class="sans" font-size="10" font-weight="700"
+        fill="#38BDF8" letter-spacing="0.6">WAVE 0 · DISJOINT WRITE_SCOPE (PARALLEL)</text>
+
+      <!-- Wave 0 lanes -->
+      <rect x="0" y="46" width="508" height="25" rx="5"
+        fill="#0B1E29" stroke="#1E3A5F" stroke-width="1"/>
+      <text x="10" y="62.5" class="mono" font-size="11" fill="#E2E8F0">agent-1</text>
+      <text x="70" y="62.5" class="mono" font-size="10.5" fill="#94A3B8">codex</text>
+      <rect x="122" y="52" width="188" height="13" rx="3.5" fill="url(#accentTeal)"/>
+      <text x="216" y="61.8" class="mono" font-size="9.5" font-weight="700"
+        fill="#042F2E" text-anchor="middle">src/auth.py</text>
+      <text x="496" y="62.5" class="mono" font-size="10.2" font-weight="700"
+        fill="#34D399" text-anchor="end">PASS</text>
+
+      <rect x="0" y="75" width="508" height="25" rx="5"
+        fill="#0B1E29" stroke="#1E3A5F" stroke-width="1"/>
+      <text x="10" y="91.5" class="mono" font-size="11" fill="#E2E8F0">agent-2</text>
+      <text x="70" y="91.5" class="mono" font-size="10.5" fill="#94A3B8">claude</text>
+      <rect x="122" y="81" width="164" height="13" rx="3.5" fill="url(#accentSky)"/>
+      <text x="204" y="90.8" class="mono" font-size="9.5" font-weight="700"
+        fill="#082F49" text-anchor="middle">tests/auth/</text>
+      <text x="496" y="91.5" class="mono" font-size="10.2" font-weight="700"
+        fill="#34D399" text-anchor="end">PASS</text>
+
+      <rect x="0" y="104" width="508" height="25" rx="5"
+        fill="#0B1E29" stroke="#1E3A5F" stroke-width="1"/>
+      <text x="10" y="120.5" class="mono" font-size="11" fill="#E2E8F0">agent-3</text>
+      <text x="70" y="120.5" class="mono" font-size="10.5" fill="#94A3B8">gemini</text>
+      <rect x="122" y="110" width="136" height="13" rx="3.5" fill="url(#accentAmber)"/>
+      <text x="190" y="119.8" class="mono" font-size="9.5" font-weight="700"
+        fill="#451A03" text-anchor="middle">docs/api.md</text>
+      <text x="496" y="120.5" class="mono" font-size="10.2" font-weight="700"
+        fill="#34D399" text-anchor="end">PASS</text>
+
+      <!-- Subtle dependency handoff drop from agent-1 end to wave-1 start -->
+      <line x1="310" y1="65" x2="310" y2="145.5"
+        stroke="#2DD4BF" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="3 3"/>
+      <circle cx="310" cy="65" r="2.2" fill="#2DD4BF"/>
+
+      <!-- Wave 1 queued lane -->
+      <rect x="0" y="133" width="508" height="25" rx="5"
+        fill="#0A211F" stroke="#059669" stroke-opacity="0.58" stroke-width="1"/>
+      <text x="10" y="149.5" class="mono" font-size="11" fill="#E2E8F0">agent-4</text>
+      <text x="70" y="149.5" class="mono" font-size="10.5" fill="#94A3B8">wave-1</text>
+      <line x1="122" y1="145.5" x2="310" y2="145.5"
+        stroke="#334155" stroke-width="1.4" stroke-dasharray="4 3"/>
+      <rect x="314" y="139" width="130" height="13" rx="3.5" fill="url(#accentEmerald)"/>
+      <text x="379" y="148.8" class="mono" font-size="9.5" font-weight="700"
+        fill="#022C22" text-anchor="middle">auth + tests</text>
+      <text x="496" y="149.5" class="mono" font-size="10.2" font-weight="700"
+        fill="#34D399" text-anchor="end">MERGED</text>
+    </g>
+
+    <!-- Success terminal output (column-aligned) -->
+    <g transform="translate(640, 356)">
+      <rect x="0" y="0" width="508" height="66" rx="8"
+        fill="#06121A" stroke="#0F766E" stroke-opacity="0.55" stroke-width="1"/>
+      <text x="14" y="20" class="mono" font-size="11" font-weight="700" fill="#34D399">OK</text>
+      <text x="38" y="20" class="mono" font-size="11" fill="#5EEAD4">verify-scope</text>
+      <text x="134" y="20" class="mono" font-size="11"
+        fill="#CBD5E1">0-token git diff: 0 out-of-scope edits</text>
+
+      <text x="14" y="38" class="mono" font-size="11" font-weight="700" fill="#34D399">OK</text>
+      <text x="38" y="38" class="mono" font-size="11" fill="#5EEAD4">429 guard</text>
+      <text x="134" y="38" class="mono" font-size="11"
+        fill="#CBD5E1">0.8x backoff + 30m/50m cache-safe pace</text>
+
+      <text x="14" y="56" class="mono" font-size="11" font-weight="700" fill="#34D399">OK</text>
+      <text x="38" y="56" class="mono" font-size="11" fill="#5EEAD4">report</text>
+      <text x="134" y="56" class="mono" font-size="11"
+        fill="#94A3B8">expiring quota harvested, 0 host overload</text>
+    </g>
+
+    <!-- Right Bottom Verified KPI Chips -->
+    <g transform="translate(640, 436)">
+      <!-- SLOT:LIVE_AB_SPEEDUP -->
+      <rect x="0" y="0" width="160" height="40" rx="8"
+        fill="#062825" stroke="#14B8A6" stroke-opacity="0.65" stroke-width="1"/>
+      <text x="12" y="16" class="sans" font-size="9.5" font-weight="700"
+        fill="#5EEAD4" letter-spacing="0.5">SIM SPEEDUP</text>
+      <text x="12" y="32" class="mono" font-size="12.5" font-weight="700"
+        fill="#CCFBF1">2.16x vs serial</text>
+
+      <!-- SLOT:LIVE_AB_CONFLICTS -->
+      <rect x="174" y="0" width="160" height="40" rx="8"
+        fill="#062825" stroke="#14B8A6" stroke-opacity="0.65" stroke-width="1"/>
+      <text x="186" y="16" class="sans" font-size="9.5" font-weight="700"
+        fill="#5EEAD4" letter-spacing="0.5">OUT OF SCOPE</text>
+      <text x="186" y="32" class="mono" font-size="12.5" font-weight="700"
+        fill="#CCFBF1">0 collisions</text>
+
+      <!-- SLOT:LIVE_AB_COST -->
+      <rect x="348" y="0" width="160" height="40" rx="8"
+        fill="#072235" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1"/>
+      <text x="360" y="16" class="sans" font-size="9.5" font-weight="700"
+        fill="#7DD3FC" letter-spacing="0.5">COST VS BARE</text>
+      <text x="360" y="32" class="mono" font-size="12.5" font-weight="700"
+        fill="#E0F2FE">-39% vs bare</text>
+    </g>
+  </g>
+
+  <!-- Bottom Verified Evidence Bar (1-min swap slots for live A/B bench) -->
+  <g transform="translate(32, 512)">
+    <rect x="0" y="0" width="1136" height="82" rx="12"
+      fill="#0F172A" stroke="#1E293B" stroke-width="1.5"/>
+    <line x1="284" y1="16" x2="284" y2="66" stroke="#1E293B" stroke-width="1"/>
+    <line x1="568" y1="16" x2="568" y2="66" stroke="#1E293B" stroke-width="1"/>
+    <line x1="852" y1="16" x2="852" y2="66" stroke="#1E293B" stroke-width="1"/>
+
+    <!-- SLOT:BAR_SPEEDUP -->
+    <text x="142" y="38" class="sans" font-size="27" font-weight="800"
+      fill="#2DD4BF" text-anchor="middle">2.16x</text>
+    <text x="142" y="57" class="sans" font-size="12" font-weight="600"
+      fill="#E2E8F0" text-anchor="middle">Sim speedup vs serial</text>
+    <text x="142" y="72" class="mono" font-size="9.8"
+      fill="#64748B" text-anchor="middle">eval_sim · 16/17 wins</text>
+
+    <!-- SLOT:BAR_COLLISIONS -->
+    <text x="426" y="38" class="sans" font-size="27" font-weight="800"
+      fill="#34D399" text-anchor="middle">0</text>
+    <text x="426" y="57" class="sans" font-size="12" font-weight="600"
+      fill="#E2E8F0" text-anchor="middle">Collisions &amp; host overload</text>
+    <text x="426" y="72" class="mono" font-size="9.8"
+      fill="#64748B" text-anchor="middle">vs 29m CPU / 12m disk</text>
+
+    <!-- SLOT:BAR_COST -->
+    <text x="710" y="38" class="sans" font-size="27" font-weight="800"
+      fill="#38BDF8" text-anchor="middle">-39%</text>
+    <text x="710" y="57" class="sans" font-size="12" font-weight="600"
+      fill="#E2E8F0" text-anchor="middle">Cost vs bare run (no Skill)</text>
+    <text x="710" y="72" class="mono" font-size="9.8"
+      fill="#64748B" text-anchor="middle">live_mini · $0.035 vs $0.057</text>
+
+    <!-- SLOT:BAR_PASS -->
+    <text x="994" y="38" class="sans" font-size="27" font-weight="800"
+      fill="#FBBF24" text-anchor="middle">100%</text>
+    <text x="994" y="57" class="sans" font-size="12" font-weight="600"
+      fill="#E2E8F0" text-anchor="middle">V3 assertion pass rate</text>
+    <text x="994" y="72" class="mono" font-size="9.8"
+      fill="#64748B" text-anchor="middle">0 vetoes · 22 scenarios</text>
+  </g>
+
+  <!-- Footer Attribution -->
+  <text x="600" y="615" class="mono" font-size="10.8" fill="#64748B" text-anchor="middle"
+    >Reproduce offline (~1s, 0 tokens): python3 -B evals/run_eval.py sim · Pure Python 3.9+ stdlib · MIT</text>
+</svg>

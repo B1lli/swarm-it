@@ -243,13 +243,15 @@ class TestTeamRunnerUnit(unittest.TestCase):
                 worker.write_text(
                     "import json, os, sys\n"
                     "print(json.dumps({'stdin': sys.stdin.read(), 'arg': sys.argv[1], "
-                    "'cmdline': os.environ.get('CMDCMDLINE', '')}))\n"
+                    "'cmdline': os.environ.get('SWARM_CMDLINE', '')}))\n"
                     "raise SystemExit(7)\n",
                     encoding="utf-8",
                 )
                 wrapper = spaced / "mock cli.cmd"
                 wrapper.write_text(
-                    f'@echo off\r\n"{sys.executable}" -B "{worker}" %*\r\n', encoding="utf-8"
+                    '@echo off\r\nset "SWARM_CMDLINE=%CMDCMDLINE%"\r\n'
+                    f'"{sys.executable}" -B "{worker}" %*\r\n',
+                    encoding="utf-8",
                 )
                 payload = '{"swarm_status":"done","note":"line1"}\nline2\n'
                 arg_val = "dir with space (ok)"

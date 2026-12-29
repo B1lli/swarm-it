@@ -7,7 +7,7 @@ Stop parallel coding agents from colliding on files, triggering 429 storms, or w
 [![Python 3.9+](https://img.shields.io/badge/Python%203.9%2B-zero%20deps-3776AB.svg)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/macOS-verified%20%7C%20Linux%20CI%20%7C%20Win%2FWSL%20beta-brightgreen.svg)]()
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [Compare](docs/compare.md) · **[Live Interactive Showcase](https://b1lli.github.io/swarm-it/)**
+[English](README.md) · [简体中文](README.zh-CN.md) · **[Live Browser Repo Scanner & 30s Demo](https://swarm-it-showcase.pages.dev)** · [Docs & Simulator](https://b1lli.github.io/swarm-it/) · [Compare](docs/compare.md)
 
 ![Without vs With swarm-it: 3.43x E2E vs serial, -29.8% vs blind+rework, 0 conflicts (n=1)](assets/swarm-it-hero.svg)
 
@@ -29,7 +29,7 @@ Platform: **macOS verified | Linux CI | Windows/WSL beta**. Pure Python 3.9+ std
 
 ---
 
-> **[▶ Live Interactive Simulator](https://b1lli.github.io/swarm-it/)** · **[Download 30s Demo (1080p MP4, 20 MB)](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4)** · **[Release v3.0.1](https://github.com/B1lli/swarm-it/releases/tag/v3.0.1)** · [Quota, 429 & Cache Guide](docs/quota-and-rate-limits.md) · [Mac/Linux Safety & Team Sharing](docs/parallel-safety.md)
+> **[▶ Live Browser Repo Scanner & 30s Streaming Demo](https://swarm-it-showcase.pages.dev)** · **[Interactive Simulator & Docs](https://b1lli.github.io/swarm-it/)** · [Quota, 429 & Cache Guide](docs/quota-and-rate-limits.md) · [Mac/Linux Safety & Team Sharing](docs/parallel-safety.md) · [Release v3.0.1](https://github.com/B1lli/swarm-it/releases/tag/v3.0.1) ([offline MP4, 20 MB](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4))
 
 **Worried your quota's going to waste? Swarm it.** No Docker, no Node runtime, no MCP server required.
 

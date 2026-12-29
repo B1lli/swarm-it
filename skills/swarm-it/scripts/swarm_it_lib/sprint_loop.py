@@ -315,7 +315,11 @@ def evaluate_stop(
 
 
 def _git(cwd: str, args: Sequence[str], timeout: float = 5.0) -> subprocess.CompletedProcess:
-    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0",
+               GIT_COMMITTER_NAME=os.environ.get("GIT_COMMITTER_NAME") or "swarm-it",
+               GIT_COMMITTER_EMAIL=os.environ.get("GIT_COMMITTER_EMAIL") or "swarm-it@localhost",
+               GIT_AUTHOR_NAME=os.environ.get("GIT_AUTHOR_NAME") or "swarm-it",
+               GIT_AUTHOR_EMAIL=os.environ.get("GIT_AUTHOR_EMAIL") or "swarm-it@localhost")
     cmd = ["git", "-c", "core.quotepath=false", "-c", "core.hooksPath=/dev/null",
            "-c", "commit.gpgsign=false", "-C", cwd, *args]
     return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",

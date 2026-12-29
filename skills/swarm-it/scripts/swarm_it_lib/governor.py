@@ -306,6 +306,7 @@ def gov_init(
     lang: str = "auto",
     repo_cwd: Optional[str] = None,
     now_ts: Optional[int] = None,
+    sprint_marker: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Initialize a new governor run directory (refuses existing directory)."""
     rd = pathlib.Path(run_dir)
@@ -355,6 +356,8 @@ def gov_init(
         "updated_at": now,
         "last": {"rev": 1, "epoch": 1, "at": now, "verb": "init", "events": []},
     }
+    if sprint_marker is not None:
+        state["sprint"] = sprint_marker
     _save_state(rd, state, state["last"])
     return {"run_id": run_id, "epoch": 1, "rev": 1, "status": "INIT", "fence": fence}
 
@@ -530,14 +533,14 @@ def _apply_one_event(
             return {"type": "reconcile", "dispatch_id": did, "resolution": "already_terminal"}
         t = state["tasks"][att["task"]]
         obs = str(ev.get("observed") or "").lower()
-        dirty = bool(ev.get("worktree_dirty", False))
+        dirty = bool(ev.get("worktree_dirty", state.get("sprint") is not None))
         att_dir = rd / "attempts" / did
         rep_file, exit_file, void_file = att_dir / "report.json", att_dir / "exit", att_dir / "void"
         if any(os.path.islink(p) for p in (rd / "attempts", att_dir, exit_file)):
             raise GovError(EXIT_BAD_INPUT, "symlinked attempt path")
 
-        # Priority 1: report.json always wins (O_NOFOLLOW + size cap)
-        if os.path.lexists(rep_file):
+        # Priority 1: report.json always wins (O_NOFOLLOW + size cap; skipped on sprint runs)
+        if state.get("sprint") is None and os.path.lexists(rep_file):
             rep = _read_report_safe(rep_file)
             _validate_report(rep, did)
             _apply_report(state, att, rep)
@@ -604,6 +607,38 @@ def _apply_one_event(
     raise GovError(EXIT_BAD_INPUT, f"unknown event type: {etype}")
 
 
+def _apply_locked(
+    rd: pathlib.Path,
+    state: Dict[str, Any],
+    fence: str,
+    events: Sequence[Dict[str, Any]],
+    *,
+    repo_cwd: Optional[str] = None,
+    now: int,
+    allow_sprint: bool = False,
+    pre_commit: Optional[Callable[[Dict[str, Any]], None]] = None,
+) -> Dict[str, Any]:
+    _check_fence(state, fence)
+    if state.get("sprint") is not None and not allow_sprint:
+        raise GovError(EXIT_GUARD, "SPRINT_MANAGED_RUN")
+    # All-or-nothing: work on deep copy and defer void writes until batch validates
+    draft = json.loads(json.dumps(state))
+    pending_voids: List[pathlib.Path] = []
+    results = [_apply_one_event(rd, draft, ev, now, repo_cwd, pending_voids) for ev in events]
+    if pre_commit is not None:
+        pre_commit(draft)
+    for att_dir in pending_voids:
+        try:
+            att_dir.mkdir(parents=True, exist_ok=False)
+            atomic_write_bytes(str(att_dir / "void"), b"void\n", mode=0o644)
+        except FileExistsError:
+            if not (att_dir / "void").is_file():
+                raise GovError(EXIT_GUARD, f"RECONCILE_RACE:{att_dir.name}")
+    draft["epoch_rev"] = int(state["epoch_rev"]) + 1
+    _commit_state(rd, draft, now, "apply", events=results)
+    return {"rev": draft["rev"], "status": draft["status"], "results": results}
+
+
 def gov_apply(
     run_dir: str,
     fence: str,
@@ -618,22 +653,7 @@ def gov_apply(
     rd = pathlib.Path(run_dir)
     now = int(now_ts if now_ts is not None else time.time())
     with file_lock(str(rd / "lock")):
-        state = _load_state(rd)
-        _check_fence(state, fence)
-        # All-or-nothing: work on deep copy and defer void writes until batch validates
-        draft = json.loads(json.dumps(state))
-        pending_voids: List[pathlib.Path] = []
-        results = [_apply_one_event(rd, draft, ev, now, repo_cwd, pending_voids) for ev in events]
-        for att_dir in pending_voids:
-            try:
-                att_dir.mkdir(parents=True, exist_ok=False)
-                atomic_write_bytes(str(att_dir / "void"), b"void\n", mode=0o644)
-            except FileExistsError:
-                if not (att_dir / "void").is_file():
-                    raise GovError(EXIT_GUARD, f"RECONCILE_RACE:{att_dir.name}")
-        draft["epoch_rev"] = int(state["epoch_rev"]) + 1
-        _commit_state(rd, draft, now, "apply", events=results)
-        return {"rev": draft["rev"], "status": draft["status"], "results": results}
+        return _apply_locked(rd, _load_state(rd), fence, events, repo_cwd=repo_cwd, now=now)
 
 
 def _clip_utf8(text: str, max_bytes: int) -> str:
@@ -722,7 +742,10 @@ def gov_handoff(
         new_epoch = int(state["epoch"]) + 1
         new_fence = _make_fence(new_epoch)
         state["epoch"], state["epoch_rev"], state["holder"] = new_epoch, 0, _hash_fence(new_fence)
-        state["status"] = str(state.get("resume_to") or "INIT")
+        state["status"] = str(
+            state.get("resume_to")
+            or (state["status"] if state.get("sprint") and state["status"] != "HANDOFF_PENDING" else "INIT")
+        )
         state["resume_to"] = state.pop("paused_from", None) if state["status"] == "PAUSED" else None
         if takeover_reason:
             _append_note(state, "decision", f"takeover:{takeover_reason[:120]}")

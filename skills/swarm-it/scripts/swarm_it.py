@@ -43,6 +43,7 @@ if _SCRIPT_DIR not in sys.path:
 from swarm_it_lib import goal_align as _ga  # noqa: E402
 from swarm_it_lib import governor as _gov  # noqa: E402
 from swarm_it_lib import io_safety as _io  # noqa: E402
+from swarm_it_lib import sprint_loop as _sl  # noqa: E402
 from swarm_it_lib import ops as _ops  # noqa: E402
 from swarm_it_lib import probes_2d as _p2d  # noqa: E402
 from swarm_it_lib import resource_kernel as _rk  # noqa: E402
@@ -4210,21 +4211,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--resource", action="append", default=[], help="Resource spec ID=HAVE/CAP[,...].")
     _add_out_args(p_exp, default="json")
 
-    p_gov = sub.add_parser("governor", help="CAS-fenced Swarm Governor control plane.")
-    p_gov.add_argument("action", choices=("decide", "init", "apply", "status", "handoff"))
-    p_gov.add_argument("--run-dir", default=None, help="Governor run directory.")
-    p_gov.add_argument("--fence", default=None, help="Private fence from init/handoff --accept.")
-    p_gov.add_argument("--lang", default="auto", help="Preferred language tag metadata.")
-    p_gov.add_argument("--wait", type=int, default=0, help="Seconds to wait (0..3000) in status.")
-    p_gov.add_argument("--accept", type=int, default=None, help="Accept handoff CAS epoch.")
-    p_gov.add_argument("--takeover", default=None, help="Takeover reason when prior governor is dead.")
-    p_gov.add_argument("--repo-cwd", default=None, help="Repo dir for baseline drift check.")
+    _sl.add_governor(sub)
 
     return parser
 
 
 def _dispatch_governor_cli(args: argparse.Namespace) -> int:
     try:
+        _sl.validate_flags(args)
+        if args.action in _sl.ACTIONS:
+            return _sl.dispatch(args, sys.modules[__name__])
         if args.action == "decide":
             payload = _io.loads_json_strict(sys.stdin.read() or "{}")
             print(json.dumps(_gov.gov_decide(payload), ensure_ascii=False, indent=2))

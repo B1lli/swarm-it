@@ -60,3 +60,5 @@ Hand off at `60%`/`75%` context, `handoff_due` (200 revs), reserve floor, 3x
 ## Close
 All tasks `done`/`dropped`, zero live attempts, `repo_drift` false (or noted as
 `drift`) -> `CLOSED`, run `report`, deliver concise outcome summary.
+
+[Rolling sprints](./sprint.md)

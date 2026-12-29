@@ -33,7 +33,7 @@ AST_BUDGETS = {
     "skills/swarm-it/scripts/swarm_it_lib/resource_kernel.py": 505,
     "skills/swarm-it/scripts/swarm_it_lib/goal_align.py": 460,
     "skills/swarm-it/scripts/swarm_it_lib/governor.py": 545,
-    "skills/swarm-it/scripts/swarm_it_lib/sprint_loop.py": 680,
+    "skills/swarm-it/scripts/swarm_it_lib/sprint_loop.py": 780,
     "skills/swarm-it/scripts/swarm_it_lib/ops.py": 220,
     "skills/swarm-it/scripts/swarm_it_lib/team_store.py": 990,
     "skills/swarm-it/scripts/swarm_it_team.py": 950,

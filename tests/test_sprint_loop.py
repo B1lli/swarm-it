@@ -41,10 +41,18 @@ def _init_repo(root: pathlib.Path) -> str:
     return _git(root, "rev-parse", "HEAD")
 
 
-def _run_cli(args: list, payload: object = None) -> tuple:
+def _run_cli(args: list, payload: object = None, *, test_clock: bool = True,
+             extra_env: object = None) -> tuple:
     inp = json.dumps(payload) if payload is not None else None
+    env = dict(os.environ)
+    if test_clock:
+        env["SWARM_IT_ALLOW_TEST_CLOCK"] = "1"
+    else:
+        env.pop("SWARM_IT_ALLOW_TEST_CLOCK", None)
+    if extra_env:
+        env.update(extra_env)
     pr = subprocess.run([sys.executable, "-B", str(CLI), "governor", *args],
-                        input=inp, capture_output=True, text=True, check=False)
+                        input=inp, capture_output=True, text=True, env=env, check=False)
     raw = pr.stdout.strip() or pr.stderr.strip()
     data = json.loads(raw) if raw.startswith("{") else {"raw": raw}
     return (pr.returncode, data)
@@ -291,7 +299,9 @@ class TestSprintLoopE2E(unittest.TestCase):
             )
             self.assertEqual(rc2, 0, tk2)
             self.assertEqual(tk2["expected_oid"], c1_oid)
-            self.assertTrue(any(a["type"] == "refill_scan" for a in tk2["actions"]))
+            sc_acts = [a for a in tk2["actions"] if a["type"] == "refill_scan"]
+            self.assertTrue(sc_acts and "hotspots" in sc_acts[0] and "disjoint_lanes" in sc_acts[0])
+            self.assertIn("src/a.py", sc_acts[0]["changed_at_head"])
             self.assertTrue(tk2["spawn"])
             did2, rev = tk2["dispatch"]["dispatch_id"], tk2["rev"]
 
@@ -425,11 +435,15 @@ class TestSprintLoopE2E(unittest.TestCase):
             )
             self.assertFalse(ok_forb)
             self.assertEqual(why_forb, "scope_BLOCK")
-            # Symlink commit blocked
+            # Symlink commit (120000) built cross-platform via git index without symlink_to
             wt_sym = base / "wt_sym"
             _git(repo, "worktree", "add", "-b", "w_sym", str(wt_sym), origin)
-            (wt_sym / "src" / "lnk").symlink_to("a.py")
-            _git(wt_sym, "add", "src/lnk")
+            blob_oid = subprocess.run(
+                ["git", "-C", str(wt_sym), "hash-object", "-w", "--stdin"],
+                input="a.py", capture_output=True, text=True, check=True,
+            ).stdout.strip()
+            _git(wt_sym, "update-index", "--add", "--cacheinfo", f"120000,{blob_oid},src/lnk")
+            _git(wt_sym, "checkout", "--", "src/lnk")
             _git(wt_sym, "commit", "-m", "sym")
             ok_sym, _, why_sym = sl._verify_candidate(
                 str(wt_sym), origin, ["src/lnk"], max_diff_lines=None,
@@ -437,6 +451,18 @@ class TestSprintLoopE2E(unittest.TestCase):
             )
             self.assertFalse(ok_sym)
             self.assertEqual(why_sym, "disallowed_git_mode")
+            # Binary diff blocked
+            wt_bin = base / "wt_bin"
+            _git(repo, "worktree", "add", "-b", "w_bin", str(wt_bin), origin)
+            (wt_bin / "src" / "a.bin").write_bytes(b"\x00\x01\x02\x03")
+            _git(wt_bin, "add", "src/a.bin")
+            _git(wt_bin, "commit", "-m", "bin")
+            ok_bin, _, why_bin = sl._verify_candidate(
+                str(wt_bin), origin, ["src/a.bin"], max_diff_lines=None,
+                forbidden_extra=[], verify_cmds=[], test_timeout_s=30, dispatch_id="d_bin",
+            )
+            self.assertFalse(ok_bin)
+            self.assertEqual(why_bin, "disallowed_binary_diff")
             # Tick rejects committed out-of-scope candidate, does NOT advance expected_oid, and rolls to t_b
             _, tk_rej = _run_cli(
                 ["sprint-tick", "--run-dir", str(rd), "--fence", fence, "--expect-rev", str(rev),
@@ -483,13 +509,13 @@ class TestSprintLoopE2E(unittest.TestCase):
             base = pathlib.Path(td)
             repo, rd = base / "repo", base / "run"
             _init_repo(repo)
-            _, init = _run_cli(["sprint-init", "--run-dir", str(rd), "--repo-cwd", str(repo)],
-                               {"goal": "Init stop path", "goal_key": "gk"})
+            _, init = _run_cli(["sprint-init", "--run-dir", str(rd), "--repo-cwd", str(repo),
+                                "--no-stop-on-reset"], {"goal": "Init stop path", "goal_key": "gk"})
             fence = init["fence"]
             # Stop before any dispatch without --repo-cwd stays DRAINING (never assumes clean CWD)
             rd_no_cwd = base / "run_nocwd"
-            _, i_nc = _run_cli(["sprint-init", "--run-dir", str(rd_no_cwd), "--repo-cwd", str(repo)],
-                               {"goal": "No cwd stop", "goal_key": "gknc"})
+            _, i_nc = _run_cli(["sprint-init", "--run-dir", str(rd_no_cwd), "--repo-cwd", str(repo),
+                                "--no-stop-on-reset"], {"goal": "No cwd stop", "goal_key": "gknc"})
             rc_nc, st_nc = _run_cli(["sprint-stop", "--run-dir", str(rd_no_cwd), "--fence", i_nc["fence"]])
             self.assertEqual(rc_nc, 0)
             self.assertEqual(st_nc["status"], "DRAINING")
@@ -507,8 +533,8 @@ class TestSprintLoopE2E(unittest.TestCase):
 
             # Outbox tail replay (simulate crash before ledger append)
             rd2 = base / "run2"
-            _, i2 = _run_cli(["sprint-init", "--run-dir", str(rd2), "--repo-cwd", str(repo)],
-                             {"goal": "Outbox & 100 tasks", "goal_key": "gk2"})
+            _, i2 = _run_cli(["sprint-init", "--run-dir", str(rd2), "--repo-cwd", str(repo),
+                              "--no-stop-on-reset"], {"goal": "Outbox & 100 tasks", "goal_key": "gk2"})
             f2 = i2["fence"]
             # Drop last line of ledger while state.json outbox still holds it
             lp = rd2 / "sprint_ledger.jsonl"
@@ -604,8 +630,8 @@ class TestSprintLoopE2E(unittest.TestCase):
 
             # Crash recovery: PREPARED where target-ref already moved to cand_oid finalizes cleanly
             rd = base / "r_crash"
-            _, init = _run_cli(["sprint-init", "--run-dir", str(rd), "--repo-cwd", str(repo)],
-                               {"goal": "Crash recovery", "goal_key": "gk"})
+            _, init = _run_cli(["sprint-init", "--run-dir", str(rd), "--repo-cwd", str(repo),
+                                "--no-stop-on-reset"], {"goal": "Crash recovery", "goal_key": "gk"})
             f, rev = init["fence"], init["rev"]
             st = gov._load_state(rd)
             sig = sl.candidate_signature("gk", "code_edit", "src/a.py", "ia")
@@ -625,6 +651,198 @@ class TestSprintLoopE2E(unittest.TestCase):
             self.assertEqual(rc_r, 0, tk_r)
             self.assertTrue(any(a["type"] == "recovered_publish" for a in tk_r["actions"]))
             self.assertEqual(tk_r["expected_oid"], oid_a)
+
+
+class TestSprintLoopAuditFixes(unittest.TestCase):
+    def test_p0_1_cross_process_rollback_and_p1_4_jump_base(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            repo, rd = base / "repo", base / "run_clk"
+            _init_repo(repo)
+            t0 = 1_800_000_000.0
+            reset_iso = dt.datetime.fromtimestamp(t0 + 7200, tz=dt.timezone.utc).isoformat()
+            _, init = _run_cli(
+                ["sprint-init", "--run-dir", str(rd), "--repo-cwd", str(repo), "--until", "+60m"],
+                {"goal": "Cross proc rollback", "goal_key": "gk", "now_utc": t0,
+                 "enrolled_pools": [_fresh_pool(80.0, t0, reset_at=reset_iso)]},
+            )
+            f, rev = init["fence"], init["rev"]
+            obs1 = {"pools": [_fresh_pool(79.0, t0 + 100, reset_at=reset_iso)]}
+            rc1, tk1 = _run_cli(["sprint-tick", "--run-dir", str(rd), "--fence", f, "--expect-rev", str(rev)],
+                                {"wall_utc": t0 + 100, "mono_s": 10.0, "observations": obs1})
+            self.assertEqual(rc1, 0, tk1)
+            # Second OS process rolls wall_utc backward by 3600s -> must HOLD_CLOCK!
+            obs2 = {"pools": [_fresh_pool(78.0, t0 - 3500, reset_at=reset_iso)]}
+            rc2, tk2 = _run_cli(["sprint-tick", "--run-dir", str(rd), "--fence", f, "--expect-rev", str(tk1["rev"])],
+                                {"wall_utc": t0 - 3500, "mono_s": 20.0, "observations": obs2})
+            self.assertEqual(rc2, 0, tk2)
+            self.assertEqual(tk2["action"], "hold")
+            snap2 = json.loads((rd / "sprint.json").read_text(encoding="utf-8"))
+            self.assertLessEqual(snap2["clock"]["remaining_s"], 3500.0)
+            self.assertIsNotNone(snap2["clock"]["clock_hold_since"])
+            # 70s after hold start -> STOP_CLOCK_UNRELIABLE triggered (telemetry also regressed so check stop_reasons)
+            obs3 = {"pools": [_fresh_pool(77.0, t0 - 3430, reset_at=reset_iso)]}
+            rc3, tk3 = _run_cli(["sprint-tick", "--run-dir", str(rd), "--fence", f, "--expect-rev", str(tk2["rev"])],
+                                {"wall_utc": t0 - 3430, "mono_s": 90.0, "observations": obs3})
+            self.assertEqual(rc3, 0, tk3)
+            self.assertIn("STOP_CLOCK_UNRELIABLE", tk3["stop_reasons"])
+
+            # P1-4: 50 -> 70 -> 62 small dip preserves baseline 50 and confirms reset stop
+            wins, _ = sl._build_windows([_fresh_pool(50.0, t0, reset_at=reset_iso)], 10.0, t0)
+            pol = {"stop_on_reset": True, "stop_at_remaining_pct": 10.0, "max_telemetry_age_s": 120.0}
+            cp0 = {"init_utc": t0, "deadline_utc": None, "remaining_s": None, "last_wall_utc": t0,
+                   "last_mono_s": 1.0, "last_mono_epoch": "e", "clock_hold_since": None,
+                   "telemetry_hold_since": None, "windows": wins, "observed_tokens": 0.0,
+                   "reserved_tokens": 0.0, "stop_code": None, "stop_mode": None, "stop_reasons": [], "stop_at": None}
+            r_j1 = sl.evaluate_stop(pol, cp0, {"pools": [_fresh_pool(70.0, t0 + 5, reset_at=reset_iso)]},
+                                    {"wall_utc": t0 + 5, "mono_s": 6.0, "mono_epoch": "e"})
+            self.assertEqual(r_j1["action"], "hold")
+            r_j2 = sl.evaluate_stop(pol, r_j1["checkpoint"],
+                                    {"pools": [_fresh_pool(62.0, t0 + 10, reset_at=reset_iso)]},
+                                    {"wall_utc": t0 + 10, "mono_s": 11.0, "mono_epoch": "e"})
+            self.assertIn("HOLD_RESET_CONFIRM", r_j2["hold_reasons"])
+            self.assertEqual(r_j2["checkpoint"]["windows"]["acct1:primary"]["last_rem_pct"], 50.0)
+            r_j3 = sl.evaluate_stop(pol, r_j2["checkpoint"],
+                                    {"pools": [_fresh_pool(62.0, t0 + 25, reset_at=reset_iso)]},
+                                    {"wall_utc": t0 + 25, "mono_s": 26.0, "mono_epoch": "e"})
+            self.assertEqual(r_j3["stop_code"], "STOP_QUOTA_RESET_DETECTED")
+
+    def test_p0_2_fail_open_guards_and_p1_7_p1_8(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            repo = base / "repo"
+            _init_repo(repo)
+            t0 = 1_800_000_000.0
+            reset_iso = dt.datetime.fromtimestamp(t0 + 7200, tz=dt.timezone.utc).isoformat()
+            # Empty enrolled_pools with default reset stop rejected
+            rc_ep, _ = _run_cli(["sprint-init", "--run-dir", str(base / "r_ep"), "--repo-cwd", str(repo)],
+                                {"goal": "Missing pools", "enrolled_pools": []})
+            self.assertEqual(rc_ep, gov.EXIT_BAD_INPUT)
+            # Non-positive max_spend_pct rejected
+            rc_sp, _ = _run_cli(
+                ["sprint-init", "--run-dir", str(base / "r_sp"), "--repo-cwd", str(repo), "--max-spend-pct", "0"],
+                {"goal": "Bad spend", "enrolled_pools": [_fresh_pool(80.0, t0, reset_at=reset_iso)]})
+            self.assertEqual(rc_sp, gov.EXIT_BAD_INPUT)
+            # Overflow +9999...m rejected cleanly with EXIT_BAD_INPUT (no OverflowError)
+            rc_ov, _ = _run_cli(
+                ["sprint-init", "--run-dir", str(base / "r_ov"), "--repo-cwd", str(repo),
+                 "--no-stop-on-reset", "--until", "+" + "9" * 400 + "m"], {"goal": "Overflow"})
+            self.assertEqual(rc_ov, gov.EXIT_BAD_INPUT)
+            self.assertFalse((base / "r_ov").exists())
+            # max_tokens with missing/NaN/negative tokens_total must HOLD then STOP
+            wins, _ = sl._build_windows([_fresh_pool(80.0, t0, reset_at=reset_iso, token_metered=True)], 10.0, t0)
+            pol = {"stop_on_reset": False, "stop_at_remaining_pct": None, "max_spend_pct": None,
+                   "max_tokens": 500, "max_telemetry_age_s": 120.0}
+            cp0 = {"init_utc": t0, "deadline_utc": None, "remaining_s": None, "last_wall_utc": t0,
+                   "last_mono_s": 1.0, "last_mono_epoch": "e", "clock_hold_since": None,
+                   "telemetry_hold_since": None, "windows": wins, "observed_tokens": 0.0,
+                   "reserved_tokens": 0.0, "stop_code": None, "stop_mode": None, "stop_reasons": [], "stop_at": None}
+            for bad_tok in (None, float("nan"), -5):
+                rt = sl.evaluate_stop(pol, cp0, {"pools": [_fresh_pool(80.0, t0 + 5, reset_at=reset_iso)],
+                                                 "tokens_total": bad_tok},
+                                      {"wall_utc": t0 + 5, "mono_s": 6.0, "mono_epoch": "e"})
+                self.assertIn("HOLD_TELEMETRY_STALE", rt["hold_reasons"])
+            rt_end = sl.evaluate_stop(pol, rt["checkpoint"],
+                                      {"pools": [_fresh_pool(80.0, t0 + 70, reset_at=reset_iso)]},
+                                      {"wall_utc": t0 + 70, "mono_s": 71.0, "mono_epoch": "e"})
+            self.assertEqual(rt_end["stop_code"], "STOP_TELEMETRY_UNAVAILABLE")
+
+            # Ghost unknown pool, invalid estimates, exclusive on lean pool rejected
+            acc, rej = sl._admit_candidates(
+                {"goal_key": "g", "done_sigs": [], "exhausted_sigs": [], "candidates": {}},
+                [{"id": "c1", "writes": ["a.py"], "evidence": "e", "pool": "ghost"},
+                 {"id": "c2", "writes": ["b.py"], "evidence": "e", "pool": "ok", "est_spend_pp": -1},
+                 {"id": "c3", "writes": ["c.py"], "evidence": "e", "pool": "ok", "est_tokens": float("nan")},
+                 {"id": "c4", "writes": ["d.py"], "evidence": "e", "pool": "ln", "exclusive": True}],
+                [{"id": "ok", "tier": "flagship"}, {"id": "ln", "tier": "lean"}],
+            )
+            self.assertEqual(acc, [])
+            self.assertEqual(len(rej), 4)
+
+            # Dead unsatisfiable deps do not block STOP_NO_VALUE_TASKS
+            rd_dd = base / "r_dd"
+            _, i_dd = _run_cli(
+                ["sprint-init", "--run-dir", str(rd_dd), "--repo-cwd", str(repo), "--no-stop-on-reset"],
+                {"goal": "Dead dep", "goal_key": "gd", "max_empty_rounds": 1,
+                 "candidates": [{"id": "d1", "issue_id": "i1", "writes": ["src/a.py"],
+                                 "evidence": "e", "deps": ["s9999"]}]},
+            )
+            rc_dd, tk_dd = _run_cli(
+                ["sprint-tick", "--run-dir", str(rd_dd), "--fence", i_dd["fence"],
+                 "--expect-rev", str(i_dd["rev"]), "--repo-cwd", str(repo)],
+                {"refill_attempted": True, "capacity": {"target": 2, "slots": {"code_edit": 2}}},
+                test_clock=False,
+            )
+            self.assertEqual(rc_dd, 0, tk_dd)
+            self.assertEqual(tk_dd["stop_code"], "STOP_NO_VALUE_TASKS")
+
+    def test_p0_3_home_wt_batch_isolation_p0_5_forged_tail_and_p1_1(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            repo, other, rd = base / "repo", base / "other", base / "run_iso"
+            _init_repo(repo)
+            _init_repo(other)
+            home_wt = "/" + "Us" + "ers/alice/wt"
+            snap = {"active_map": {"d1": {"sig": "s1"}, "d2": {"sig": "s2"}}}
+            _write_cand(rd, "d1", pathlib.Path(home_wt))
+            _write_cand(rd, "d2", base / "wt2", summary="gh" + "p_" + "A" * 20)
+            acts: list = []
+            jobs = sl._stage_prep(rd, snap, [{"dispatch_id": "d1"}, {"dispatch_id": "d2"}], acts)
+            self.assertEqual([j[0] for j in jobs], ["d1"])
+            self.assertTrue(any(a["dispatch_id"] == "d2" and a["type"] == "candidate_rejected" for a in acts))
+            # Cross-repo worktree rejected
+            self.assertFalse(sl._same_repo_wt(str(other), str(repo)))
+            self.assertTrue(sl._same_repo_wt(str(repo), str(repo)))
+
+            # P0-5: extra forged trailing ledger line triggers EXIT_CORRUPT
+            rd_l = base / "run_led"
+            _run_cli(["sprint-init", "--run-dir", str(rd_l), "--repo-cwd", str(repo), "--no-stop-on-reset"],
+                     {"goal": "Forged tail", "goal_key": "gf"})
+            recs = sl._read_ledger(rd_l)
+            fake = {"schema": sl.LEDGER_SCHEMA, "seq": len(recs) + 1, "prev": recs[-1]["hash"],
+                    "op_id": "evil", "rev": 99, "epoch": 1, "kind": "REFILL", "ts": 1.0,
+                    "delta": {"empty_rounds": 99, "at": 1.0}}
+            fake["hash"] = sl._rec_hash(fake)
+            with open(rd_l / "sprint_ledger.jsonl", "ab") as f:
+                f.write((sl._canon(fake) + "\n").encode("utf-8"))
+            with self.assertRaises(gov.GovError) as ctx:
+                sl._reconcile_outbox(rd_l, gov._load_state(rd_l))
+            self.assertEqual(ctx.exception.code, gov.EXIT_CORRUPT)
+
+            # Invalid UTF-8 in ledger triggers EXIT_CORRUPT
+            (rd_l / "sprint_ledger.jsonl").write_bytes(b"\xff\xfe\n")
+            with self.assertRaises(gov.GovError) as uctx:
+                sl._read_ledger(rd_l)
+            self.assertEqual(uctx.exception.code, gov.EXIT_CORRUPT)
+
+            # Gitlink (160000) blocked cross-platform via git index
+            wt_gl = base / "wt_gl"
+            orig_oid = _git(repo, "rev-parse", "HEAD")
+            _git(repo, "worktree", "add", "-b", "w_gl", str(wt_gl), orig_oid)
+            _git(wt_gl, "update-index", "--add", "--cacheinfo", f"160000,{orig_oid},subm")
+            (wt_gl / "subm").mkdir()
+            _git(wt_gl, "commit", "-m", "gl")
+            ok_gl, _, why_gl = sl._verify_candidate(
+                str(wt_gl), orig_oid, ["subm"], max_diff_lines=None,
+                forbidden_extra=[], verify_cmds=[], test_timeout_s=30, dispatch_id="d_gl",
+            )
+            self.assertFalse(ok_gl)
+            self.assertEqual(why_gl, "disallowed_git_mode")
+
+            # Production ignores stdin wall_utc without SWARM_IT_ALLOW_TEST_CLOCK=1
+            rd_tc = base / "run_tc"
+            _, i_tc = _run_cli(["sprint-init", "--run-dir", str(rd_tc), "--repo-cwd", str(repo),
+                                "--no-stop-on-reset"], {"goal": "TC gate", "now_utc": 100.0}, test_clock=False)
+            snap_tc = json.loads((rd_tc / "sprint.json").read_text(encoding="utf-8"))
+            self.assertGreater(snap_tc["clock"]["init_utc"], 1_700_000_000.0)
+
+            # TimeoutError in dispatch returns exit 4 JSON error (no traceback)
+            import argparse
+            from unittest import mock
+            fake_args = argparse.Namespace(action="sprint-status", run_dir=str(rd_tc), fence=None,
+                                           wait=0, repo_cwd=None)
+            with mock.patch.object(sl, "_sprint_status", side_effect=TimeoutError("lock busy")):
+                self.assertEqual(sl.dispatch(fake_args, None), gov.EXIT_FENCE)
 
 
 if __name__ == "__main__":

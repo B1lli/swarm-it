@@ -1,22 +1,23 @@
 ---
 name: swarm-it
 description: >-
-  B1lli/swarm-it schedules parallel Codex CLI, Claude Code, and Gemini CLI
-  tasks when quota is expiring or low. Checks write scope, CPU/RAM/disk, 429
-  backoff, and 30m/50m prompt cache with zero dependencies (额度清零/并行调度).
+  B1lli/swarm-it detects missed parallelism, schedules full-speed parallel
+  Codex/Claude/Gemini tasks, pinpoints time-bottleneck hotspots, and harvests
+  expiring quota with zero dependencies (找出未并行项/全速并行/时间瓶颈/额度清零).
 ---
 
-# Swarm-It (v3.0.1)
+# Swarm-It (v3.1.0)
 
 Run [scripts/swarm_it.py](./scripts/swarm_it.py) (`S="<skill_dir>/scripts/swarm_it.py"`)
 via `PYTHONDONTWRITEBYTECODE=1 python3 -B` (Python 3.9+ stdlib; 12 commands).
 
 ## Modes & Profiles
 
-- `speed` (`--endless-quota`): min makespan (CP + LPT).
+- `speed` (`--endless-quota`): min makespan (CP+LPT); outputs
+  `missed_parallelism`, `bottlenecks` (CP/hotspots/savings), `serialized_after`.
 - `quota`: max EV/WSJF before reset (expiring-first, no peak).
 - `--resource-profile`: `deadline_sprint`, `expiring_harvest`,
-  `attention_first` (batched), `budget_strict`, `specialty_conserve`, `auto`;
+  `attention_first`, `budget_strict`, `specialty_conserve`, `auto`;
   add `--resource ID=HAVE/CAP`.
 
 ## Red Lines
@@ -31,10 +32,9 @@ via `PYTHONDONTWRITEBYTECODE=1 python3 -B` (Python 3.9+ stdlib; 12 commands).
 ## Workflow
 
 1. `doctor` (`<300ms`) on a new host.
-2. Opt. `goal_contract` (`upper_goal`, `primary_metric`,
-   `non_regression_guardrails`); ask `<=2` Qs w/ defaults.
-3. `quickstart` (1-4, `<=40%`; opt. `--harvest fast`: local metadata as plain
-   text) + `profile`, opt. `census`, `plan --auto-capacity --running-tasks <ids>`.
+2. Audit/speed dry-run (no census): `plan --tasks T --mode speed --endless-quota --auto-capacity --dry-run`.
+3. Full run: opt. `goal_contract` (`<=2` Qs); `quickstart` (`<=40%`; opt. `--harvest fast`)
+   + `profile`, opt. `census`, `plan --auto-capacity --running-tasks <ids>`.
 4. `governor decide`; `pace` every `30m/50m` (avoid `60m` cache cliff).
 5. Close: `verify-scope` + `report --card --append-ledger`.
 

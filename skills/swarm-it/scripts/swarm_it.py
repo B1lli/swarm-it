@@ -2864,7 +2864,7 @@ def run_plan(
         "hold_list": held_tasks,
         "pool_allocation": pool_summary,
     }
-    _ops.annotate_conflict_deps(plan_out)
+    _ops.annotate_conflict_deps(plan_out, tasks)
     plan_out["merge_order"] = _ops.compute_merge_order(plan_out)
     if goal_eval["active"]:
         plan_out["goal"] = {

@@ -109,7 +109,29 @@ Override with your history via `profile` + `report --append-ledger`.
 - **`census` `fallback_hints`**: Emits a zero-subprocess advisory when any CLI hits
   `at_or_below_reserve`, 429, or `usable_pct <= 15%`. Past `reset_at` is marked `stale` until remaining rebounds.
 
-## 8. On-Demand V3 Protocol Cards
+## 8. Missed Parallelism & Time-Bottleneck Audit
+
+`plan` and `plan --dry-run` emit three additive JSON blocks plus concise Markdown
+summaries (zero extra CLI flags or subcommands):
+
+- **`schedule_metrics`**: compares `sequential_p90_min`, `wave_barrier_p90_min`,
+  `dag_only_p90_min`, event-driven `makespan_p90_min`, `independent_floor_p90_min`,
+  `speedup_vs_sequential`, `barrier_waste_min`, `conflict_overhead_min`, and
+  `peak_parallelism`. Per-task rows gain `earliest_start_min`, `earliest_finish_min`,
+  `slack_min`, `on_critical_path`, and `share_of_makespan_pct`.
+- **`missed_parallelism`**: detects `conflict_serialized` (`write_collision`,
+  `read_write_hazard`, `shared_verify_lock`, `shared_human_review`),
+  `disjoint_dep_candidate`, `wave_barrier_delay`, `missing_write_scope`,
+  `coarse_dir_scope`, `workload_misclass_risk`, and `host_capacity_deferred`.
+  Reports `releasable_concurrency`, `estimated_savable_min`, per-item `wait_min`,
+  counterfactual `makespan_saved_min`, and exact `unlock_action`.
+- **`bottlenecks`**: emits plan `duration_distribution` (P50/P90/Max & tails),
+  ordered `critical_path_tasks`, unified static (`manifest`, including `bun.lock`
+  and `bun.lockb`) + dynamic `file_write`/`dir_write`/`verify_lock`/`review_group`
+  `hotspots`, counterfactual `ranked_bottlenecks`, `top_bottleneck`, and
+  `host_throttle_note` when host pressure gates local `P0-BURST` to 0.
+
+## 9. On-Demand V3 Protocol Cards
 
 - **Swarm Governor (Swarm 总管)**: [governor.md](./governor.md): pure CAS `epoch` fencing, `dispatch_unknown` triple barrier, unified 30m/50m monitoring.
 - **Stage -1 Goal Alignment**: [goal-alignment.md](./goal-alignment.md): `goal_contract.v1`, `GR01`-`GR12`, read-only local harvest (plain text only), anti-Goodhart rules.

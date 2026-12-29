@@ -726,7 +726,8 @@ def _finalize_pub(
 
 
 def _replay_and_verify(
-    repo_cwd: str, wt: str, base_oid: str, exp_oid: str, info: Dict[str, Any], snap: Dict[str, Any], did: str,
+    repo_cwd: str, wt: str, base_oid: str, exp_oid: str, info: Dict[str, Any],
+    snap: Dict[str, Any], did: str, prep_tag: str = "",
 ) -> Tuple[str, Dict[str, Any], str]:
     if not _same_repo_wt(wt, repo_cwd):
         return ("fail", {}, "invalid_or_cross_repo_wt")
@@ -750,7 +751,7 @@ def _replay_and_verify(
             return ("conflict", {}, "replay_conflict")
         ok, rec, why2 = _verify_candidate(str(tmp_wt), exp_oid, info["writes"], **kw)
         if ok:
-            _git(repo_cwd, ["update-ref", f"refs/swarm-it/prepared/{did}", rec["cand_oid"]])
+            _git(repo_cwd, ["update-ref", f"refs/swarm-it/prepared/{prep_tag or did}", rec["cand_oid"]])
         return ("ok" if ok else "fail", rec, why2)
     finally:
         _git(repo_cwd, ["worktree", "remove", "--force", str(tmp_wt)])
@@ -801,6 +802,7 @@ def _sprint_init(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         _req(args.max_tokens > 0 and (metered or args.allow_estimated_tokens),
              _gov.EXIT_BAD_INPUT, "UNMETERED_OR_INVALID_TOKEN_CAP")
     windows, warns = _build_windows(enrolled, args.stop_at_remaining_pct, now_utc)
+    _req(not need_pools or bool(windows), _gov.EXIT_BAD_INPUT, "ENROLLED_POOLS_REQUIRED")
     if args.max_tokens is not None and args.allow_estimated_tokens:
         warns.append("ESTIMATED_TOKEN_CAP_ADVISORY")
     stop_pol = {
@@ -991,7 +993,7 @@ def _sprint_tick(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         if isinstance(pend, dict) and repo_cwd:
             cur_ref = _resolve_ref(repo_cwd, snap["target_ref"])
             if cur_ref == pend["cand_oid"]:
-                _del_prep_ref(repo_cwd, pend["dispatch_id"])
+                _del_prep_ref(repo_cwd, str(pend.get("prep_tag") or pend["dispatch_id"]))
                 state, snap = _finalize_pub(rd, repo_cwd, state, pend, args.fence, now_i)
                 actions.append({"type": "recovered_publish", "cand_oid": pend["cand_oid"]})
             elif cur_ref != pend["base_oid"]:
@@ -1012,11 +1014,8 @@ def _sprint_tick(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         chk_rev, base_snap = int(state["rev"]), snap
 
     # Verify slow candidates outside locks so sprint-stop stays immediate.
-    verified: List[Tuple[str, Dict[str, Any], str, Dict[str, Any], str]] = []
-    for did, info, wt in jobs:
-        vr, rec, why = _replay_and_verify(repo_cwd, wt, info["base_oid"], base_snap["expected_oid"],
-                                          info, base_snap, did)
-        verified.append((did, info, vr, rec, why))
+    verified = [(d, i, *_replay_and_verify(repo_cwd, w, i["base_oid"], base_snap["expected_oid"],
+                                             i, base_snap, d, f"{d}-{chk_rev}")) for d, i, w in jobs]
     if verified:
         if allow_tc and payload.get("post_verify_wall_utc") is not None:
             clock["wall_utc"] = float(payload["post_verify_wall_utc"])
@@ -1025,46 +1024,55 @@ def _sprint_tick(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         now_i = int(clock["wall_utc"])
 
     with _io.file_lock(pub_lock), _io.file_lock(str(rd / "lock")):
-        state = _gov._load_state(rd)
-        _gov._check_fence(state, args.fence)
-        state, snap = _reconcile_outbox(rd, state)
-        if state["sprint"].get("stop_code") or int(state["rev"]) != chk_rev:
-            for did, _, _, _, _ in verified:
-                _del_prep_ref(repo_cwd, did)
-            _req(state["sprint"].get("stop_code"), _gov.EXIT_FENCE,
-                 f"REV_CAS_MISMATCH:{state['rev']}!={chk_rev}")
-            return (0, {"action": "stopped", "stop_code": state["sprint"]["stop_code"], "rev": state["rev"],
-                        "status": state["status"], "spawn": False, "actions": actions})
+        try:
+            state = _gov._load_state(rd)
+            _gov._check_fence(state, args.fence)
+            state, snap = _reconcile_outbox(rd, state)
+            _req(not state["sprint"].get("stop_code"), _gov.EXIT_OK, "STOPPED")
+            _req(int(state["rev"]) == chk_rev, _gov.EXIT_FENCE, f"REV_CAS_MISMATCH:{state['rev']}!={chk_rev}")
+        except BaseException as exc:
+            for d_p, _, _, _, _ in verified:
+                _del_prep_ref(repo_cwd, f"{d_p}-{chk_rev}")
+            if isinstance(exc, _gov.GovError) and exc.code == _gov.EXIT_OK:
+                return (0, {"action": "stopped", "stop_code": state["sprint"]["stop_code"], "rev": state["rev"],
+                            "status": state["status"], "spawn": False, "actions": actions})
+            raise
         published = False
         for did, info, vr, rec, why in verified:
+            ptag = f"{did}-{chk_rev}"
+            if published or held or (vr == "ok" and rec["base_oid"] != snap["expected_oid"]):
+                _del_prep_ref(repo_cwd, ptag)
+                actions.append({"type": "deferred_replay", "dispatch_id": did})
+                continue
             if vr != "ok":
                 c = _fail_cand(rd, state, snap, did, info, why, clock["wall_utc"], args.fence, repo_cwd)
+                _del_prep_ref(repo_cwd, ptag)
                 state, snap = c["state"], c["snap"]
                 actions.append({"type": "verify_rejected", "dispatch_id": did, "reason": why})
                 continue
             re_dec = evaluate_stop(snap["policy"], snap["clock"], obs, clock)
             if re_dec["action"] != "continue":
-                _del_prep_ref(repo_cwd, did)
+                _del_prep_ref(repo_cwd, ptag)
                 held = True
                 actions.append({"type": "publish_held", "reason": re_dec["stop_code"] or re_dec["hold_reasons"]})
-                break
+                continue
             if _resolve_ref(repo_cwd, snap["target_ref"]) != snap["expected_oid"]:
-                _del_prep_ref(repo_cwd, did)
+                _del_prep_ref(repo_cwd, ptag)
                 held = True
                 actions.append({"type": "HOLD_REPO_DRIFT"})
-                break
-            pend = {"dispatch_id": did, "task_id": info["task_id"], "sig": info["sig"],
+                continue
+            pend = {"dispatch_id": did, "prep_tag": ptag, "task_id": info["task_id"], "sig": info["sig"],
                     "base_oid": snap["expected_oid"], "cand_oid": rec["cand_oid"],
                     "receipt": rec, "op_id": f"prep-{did}"}
             c = _commit_journal(rd, state, "PREPARED", pend, now=now_i, op_id=pend["op_id"], fence=args.fence)
             state, snap = c["state"], c["snap"]
             upd = _git(repo_cwd, ["update-ref", snap["target_ref"], rec["cand_oid"], snap["expected_oid"]])
             if upd.returncode != 0 or _resolve_ref(repo_cwd, snap["target_ref"]) != rec["cand_oid"]:
-                _del_prep_ref(repo_cwd, did)
+                _del_prep_ref(repo_cwd, ptag)
                 held = True
                 actions.append({"type": "HOLD_REPO_DRIFT", "reason": "update_ref_cas_failed"})
-                break
-            _del_prep_ref(repo_cwd, did)
+                continue
+            _del_prep_ref(repo_cwd, ptag)
             state, snap = _finalize_pub(rd, repo_cwd, state, pend, args.fence, now_i)
             published = True
             actions.append({"type": "published", "dispatch_id": did, "cand_oid": rec["cand_oid"]})
@@ -1079,8 +1087,8 @@ def _sprint_tick(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
             c = _commit_journal(rd, state, "CANDIDATES", {"items": accepted[i:i + 10]}, now=now_i,
                                 op_id=f"cand-{state['rev']}-{i}", fence=args.fence)
             state, snap = c["state"], c["snap"]
-        spawn_plan, target_cap = None, int(state.get("target", _gov.FANOUT_CAP))
-        slots, q_run = state.get("slots", {}), bool(snap["queue"])
+        spawn_plan, target_cap, slots, q_run = (
+            None, int(state.get("target", _gov.FANOUT_CAP)), state.get("slots", {}), bool(snap["queue"]))
         if not held:
             cap_i = payload.get("capacity") if isinstance(payload.get("capacity"), dict) else {}
             state, snap, spawn_plan, target_cap, slots, q_run = _try_dispatch(

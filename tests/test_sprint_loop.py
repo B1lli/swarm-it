@@ -714,10 +714,13 @@ class TestSprintLoopAuditFixes(unittest.TestCase):
             _init_repo(repo)
             t0 = 1_800_000_000.0
             reset_iso = dt.datetime.fromtimestamp(t0 + 7200, tz=dt.timezone.utc).isoformat()
-            # Empty enrolled_pools with default reset stop rejected
+            # Empty enrolled_pools or [{}] with default reset stop rejected
             rc_ep, _ = _run_cli(["sprint-init", "--run-dir", str(base / "r_ep"), "--repo-cwd", str(repo)],
                                 {"goal": "Missing pools", "enrolled_pools": []})
             self.assertEqual(rc_ep, gov.EXIT_BAD_INPUT)
+            rc_ep2, _ = _run_cli(["sprint-init", "--run-dir", str(base / "r_ep2"), "--repo-cwd", str(repo)],
+                                 {"goal": "Empty pool obj", "enrolled_pools": [{}]})
+            self.assertEqual(rc_ep2, gov.EXIT_BAD_INPUT)
             # Non-positive max_spend_pct rejected
             rc_sp, _ = _run_cli(
                 ["sprint-init", "--run-dir", str(base / "r_sp"), "--repo-cwd", str(repo), "--max-spend-pct", "0"],
@@ -843,6 +846,79 @@ class TestSprintLoopAuditFixes(unittest.TestCase):
                                            wait=0, repo_cwd=None)
             with mock.patch.object(sl, "_sprint_status", side_effect=TimeoutError("lock busy")):
                 self.assertEqual(sl.dispatch(fake_args, None), gov.EXIT_FENCE)
+
+    def test_r2_p0_1_two_staged_same_tick_no_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            repo, rd = base / "repo", base / "run_2s"
+            origin = _init_repo(repo)
+            t0 = 1_800_000_000.0
+            reset_iso = dt.datetime.fromtimestamp(t0 + 7200, tz=dt.timezone.utc).isoformat()
+            _, init = _run_cli(
+                ["sprint-init", "--run-dir", str(rd), "--repo-cwd", str(repo)],
+                {"goal": "2 staged same tick", "goal_key": "g2s", "now_utc": t0,
+                 "enrolled_pools": [_fresh_pool(85.0, t0, reset_at=reset_iso)],
+                 "candidates": [
+                     {"id": "t1", "issue_id": "i1", "writes": ["src/a.py"], "evidence": "e1"},
+                     {"id": "t2", "issue_id": "i2", "writes": ["src/b.py"], "evidence": "e2"},
+                 ]},
+            )
+            f, rev = init["fence"], init["rev"]
+            obs = {"pools": [_fresh_pool(85.0, t0 + 10, reset_at=reset_iso)]}
+            cap = {"target": 2, "slots": {"code_edit": 2}}
+            _, tk1 = _run_cli(["sprint-tick", "--run-dir", str(rd), "--fence", f,
+                               "--expect-rev", str(rev), "--repo-cwd", str(repo)],
+                              {"wall_utc": t0 + 10, "mono_s": 10.0, "observations": obs, "capacity": cap})
+            d1, rev = tk1["dispatch"]["dispatch_id"], tk1["rev"]
+            _, tk2 = _run_cli(["sprint-tick", "--run-dir", str(rd), "--fence", f,
+                               "--expect-rev", str(rev), "--repo-cwd", str(repo)],
+                              {"wall_utc": t0 + 11, "mono_s": 11.0, "observations": obs, "capacity": cap})
+            d2, rev = tk2["dispatch"]["dispatch_id"], tk2["rev"]
+
+            wt1, wt2 = base / "wt1", base / "wt2"
+            _git(repo, "worktree", "add", "-b", "b1", str(wt1), origin)
+            (wt1 / "src" / "a.py").write_text("VALUE = 111\n", encoding="utf-8")
+            _git(wt1, "add", "src/a.py")
+            _git(wt1, "commit", "-m", "c1")
+            c1_oid = _git(wt1, "rev-parse", "HEAD")
+            _write_cand(rd, d1, wt1)
+
+            _git(repo, "worktree", "add", "-b", "b2", str(wt2), origin)
+            (wt2 / "src" / "b.py").write_text("OTHER = 222\n", encoding="utf-8")
+            _git(wt2, "add", "src/b.py")
+            _git(wt2, "commit", "-m", "c2")
+            _write_cand(rd, d2, wt2)
+
+            # Tick A passes BOTH [d1, d2] -> ONLY d1 publishes; d2 deferred for replay
+            rc_a, tk_a = _run_cli(
+                ["sprint-tick", "--run-dir", str(rd), "--fence", f,
+                 "--expect-rev", str(rev), "--repo-cwd", str(repo)],
+                {"wall_utc": t0 + 15, "mono_s": 15.0, "observations": obs, "capacity": cap,
+                 "staged": [{"dispatch_id": d1, "worktree": str(wt1)},
+                            {"dispatch_id": d2, "worktree": str(wt2)}]},
+            )
+            self.assertEqual(rc_a, 0, tk_a)
+            self.assertEqual(tk_a["expected_oid"], c1_oid)
+            self.assertTrue(any(a["type"] == "published" and a["dispatch_id"] == d1 for a in tk_a["actions"]))
+            self.assertTrue(any(a["type"] == "deferred_replay" and a["dispatch_id"] == d2 for a in tk_a["actions"]))
+
+            # Tick B replays d2 onto C1 -> final target_ref has BOTH edits and C1 is its ancestor!
+            rc_b, tk_b = _run_cli(
+                ["sprint-tick", "--run-dir", str(rd), "--fence", f,
+                 "--expect-rev", str(tk_a["rev"]), "--repo-cwd", str(repo)],
+                {"wall_utc": t0 + 20, "mono_s": 20.0, "observations": obs, "capacity": cap,
+                 "staged": [{"dispatch_id": d2, "worktree": str(wt2)}]},
+            )
+            self.assertEqual(rc_b, 0, tk_b)
+            final_oid = tk_b["expected_oid"]
+            self.assertNotEqual(final_oid, c1_oid)
+            anc = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", c1_oid, final_oid],
+                                 check=False)
+            self.assertEqual(anc.returncode, 0)
+            self.assertIn("111", _git(repo, "show", f"{final_oid}:src/a.py"))
+            self.assertIn("222", _git(repo, "show", f"{final_oid}:src/b.py"))
+            # No dangling prepared refs left behind
+            self.assertEqual(_git(repo, "for-each-ref", "refs/swarm-it/prepared/"), "")
 
 
 if __name__ == "__main__":

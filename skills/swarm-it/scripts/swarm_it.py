@@ -4071,8 +4071,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap.add_argument("--now", dest="now_iso", default=None)
     _add_out_args(p_cap)
 
-    p_qs = sub.add_parser("quickstart", help="Stage-0 fast ignition: pick Wave-0 tasks + parallel analysis commands.")
-    p_qs.add_argument("--tasks", required=True, help="Path to tasks JSON.")
+    p_qs = sub.add_parser("quickstart", help="Stage-0 ignition or zero-config git repo parallel scan card.")
+    p_qs.add_argument("--tasks", default=None, help="Path to tasks JSON (omit for zero-config repo scan).")
+    p_qs.add_argument("--scan-repo", default=None, help="Git repo path for instant hotspot/lane scan card.")
     p_qs.add_argument("--capacity", default=None, help="Optional pre-probed capacity JSON.")
     p_qs.add_argument(
         "--mode",
@@ -4300,28 +4301,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if args.cmd == "quickstart":
-        try:
-            tasks, gc_inline, _ = load_tasks_with_contract(args.tasks)
-            gc_use = _load_gc_sidecar(args.goal_contract, gc_inline)
-            cap_data = _read_opt_json(args.capacity)
-        except (OSError, ValueError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 2
-        data = run_quickstart(
-            tasks,
-            capacity=cap_data,
-            mode=args.mode,
-            window_min=args.window_min,
-            reserve_buffer_ratio=max(0.0, min(0.8, args.reserve_buffer_ratio)),
-            goal_min=max(0.0, min(1.0, args.goal_min)),
-            max_wave0=max(1, args.max_wave0),
-            tasks_path_hint=args.tasks,
-            goal_contract=gc_use,
-            harvest_mode=args.harvest,
-            repo_root=args.repo,
-        )
-        _emit_output(data, render_quickstart_md(data), args.fmt, args.out_json, args.out_md)
-        return 0
+        return _ops._pa.dispatch_quickstart(args, sys.modules[__name__])
 
     if args.cmd == "census":
         now_ts = parse_ts(args.now_iso) if args.now_iso else None

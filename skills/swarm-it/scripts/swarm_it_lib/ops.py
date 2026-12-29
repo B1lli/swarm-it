@@ -15,23 +15,7 @@ CACHE_CLIFF_MIN = 55.0
 SAFE_CACHE_CEILING_MIN = 50.0
 CLOCK_GAP_SEC = 90.0
 
-SHARED_HOTSPOTS: Tuple[str, ...] = (
-    "package-lock.json",
-    "pnpm-lock.yaml",
-    "yarn.lock",
-    "bun.lock",
-    "bun.lockb",
-    "cargo.lock",
-    "poetry.lock",
-    "uv.lock",
-    "package.json",
-    "pyproject.toml",
-    "cargo.toml",
-    "migrations",
-    "router",
-    "index.ts",
-    "index.js",
-)
+SHARED_HOTSPOTS: Tuple[str, ...] = _pa.SHARED_HOTSPOTS
 
 _FORBIDDEN_DEFAULT_PREFIXES = (".github/workflows/", "infra/", "migrations/")
 

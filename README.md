@@ -7,14 +7,14 @@ Stop parallel coding agents from colliding on files, triggering 429 storms, or w
 [![Python 3.9+](https://img.shields.io/badge/Python%203.9%2B-zero%20deps-3776AB.svg)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/macOS-verified%20%7C%20Linux%20CI%20%7C%20Win%2FWSL%20beta-brightgreen.svg)]()
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [Compare](docs/compare.md) · [Web](https://b1lli.github.io/swarm-it/)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Compare](docs/compare.md) · **[Live Interactive Showcase](https://b1lli.github.io/swarm-it/)**
 
 ![Without vs With swarm-it: 3.43x E2E vs serial, -29.8% vs blind+rework, 0 conflicts (n=1)](assets/swarm-it-hero.svg)
 
 ```bash
-# 10s read-only check (swap ~/.claude for ~/.codex or ~/.gemini)
+# 10s zero-config repo hotspot & lane scan (no tasks.json; swap ~/.claude for ~/.codex or ~/.gemini)
 npx skills add B1lli/swarm-it
-PYTHONDONTWRITEBYTECODE=1 python3 -B ~/.claude/skills/swarm-it/scripts/swarm_it.py capacity --format md
+PYTHONDONTWRITEBYTECODE=1 python3 -B ~/.claude/skills/swarm-it/scripts/swarm_it.py quickstart
 ```
 
 | Metric | Result | Verified Scope (`n=1` 6-task repo A/B + `eval_sim` / `live_mini`) |
@@ -29,7 +29,7 @@ Platform: **macOS verified | Linux CI | Windows/WSL beta**. Pure Python 3.9+ std
 
 ---
 
-> **[▶ Watch 30s Demo (1080p MP4)](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4)** · **[Release v3.0.1](https://github.com/B1lli/swarm-it/releases/tag/v3.0.1)** · [Quota, 429 & Cache Guide](docs/quota-and-rate-limits.md) · [Mac/Linux Safety & Team Sharing](docs/parallel-safety.md)
+> **[▶ Live Interactive Simulator](https://b1lli.github.io/swarm-it/)** · **[Download 30s Demo (1080p MP4, 20 MB)](https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4)** · **[Release v3.0.1](https://github.com/B1lli/swarm-it/releases/tag/v3.0.1)** · [Quota, 429 & Cache Guide](docs/quota-and-rate-limits.md) · [Mac/Linux Safety & Team Sharing](docs/parallel-safety.md)
 
 **Worried your quota's going to waste? Swarm it.** No Docker, no Node runtime, no MCP server required.
 
@@ -124,7 +124,7 @@ Measured on `evals/live_mini/` (5 packs, `n=2`, zero-tool isolated runs):
 - **2D orthogonal `(compute, disk)` host probes**: disk-hot never masquerades as CPU-hot (`capacity`, `doctor`).
 - **Unified Purpose × Multi-Dimensional Resource kernel**: `deadline_sprint`, `expiring_harvest`, **`attention_first`** (plain-human mode protecting human attention/patience), `budget_strict`, `specialty_conserve` (`pre_spend_rehearsal` before burning scarce video/specialty tokens), and `auto`. Try [`examples/sample_multimodal_tasks.json`](examples/sample_multimodal_tasks.json)!
 - **Independent CAS-fenced Swarm Governor**: epoch-fenced control plane (no TTL split-brain), `dispatch_unknown` triple barrier, unified 30m/50m monitoring.
-- **Stage -1 Goal Alignment & Anti-Goodhart**: `goal_contract.v1`, `GR01`–`GR12`, opt-in read-only L1 anchor harvest.
+- **Stage -1 Goal Alignment & Anti-Goodhart**: `goal_contract.v1`, `GR01`-`GR12`, opt-in read-only L1 anchor harvest.
 - **Operator Ergonomics**: `doctor`, `plan --dry-run` (blast-radius card), `explain`, `verify-scope` (0-token `git diff` audit), and `report --card`.
 
 Need Cursor, Windsurf, Aider, Roo Code, or Kimi support? Open an [Adapter Request](.github/ISSUE_TEMPLATE/adapter_request.md) or PR!
@@ -193,10 +193,10 @@ Always run with `PYTHONDONTWRITEBYTECODE=1 python3 -B` to keep repositories free
 | :--- | :--- | :--- |
 | `capacity` | Orthogonal 2D `(compute, disk)` host headroom & safe concurrency (`<200ms`) | `--disk-floor-gb 18`, `--format md\|json\|both` |
 | `doctor` | Environment, CLI, auth-presence, sleep-inhibitor & XDG health check (`<300ms`) | `--format md\|json\|both` |
-| `quickstart` | Stage-0 Wave-0 vanguard picker (`<0.5s`) + optional Stage -1 L1 harvest | `--tasks`, `--mode speed\|quota`, `--harvest off\|fast` |
+| `quickstart` | Zero-config git repo hotspot/lane scan card (`<1s`) or Wave-0 vanguard picker | `--scan-repo`, `--tasks`, `--mode speed\|quota`, `--harvest off\|fast` |
 | `census` | Multi-pool quota/reset inventory + reserve `fallback_hints` | `--pools-json`, `--reserve-pct 10`, `--skip-local`, `--remote-cli` |
 | `profile` | Read-only historical duration profiler (strips idle gaps) | `--sources codex,claude,antigravity`, `--custom-jsonl` |
-| `plan` | 6-gate planner + unified `q/head` resource kernel + `GR01`–`GR12` | `--mode speed\|quota`, `--resource-profile`, `--resource`, `--dry-run`, `--goal-contract` |
+| `plan` | 6-gate planner + unified `q/head` resource kernel + `GR01`-`GR12` | `--mode speed\|quota`, `--resource-profile`, `--resource`, `--dry-run`, `--goal-contract` |
 | `explain` | Zero-leak unified resource decision breakdown for a task | `--tasks`, `--task-id`, `--profile`, `--resource` |
 | `verify-scope` | 0-token `git diff` audit against allowed `write_scope` | `--repo`, `--write-scope`, `--max-diff-lines`, `--strict` |
 | `suggest-fillers` | Read-only spare-window zero-risk high-compounding task generator | `--repo .`, `--window-min 25`, `--tier flagship\|standard\|lean` |

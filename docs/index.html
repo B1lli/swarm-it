@@ -10,34 +10,276 @@
   <link rel="alternate" type="text/markdown" href="https://b1lli.github.io/swarm-it/llms.txt" title="LLM Summary (llms.txt)">
   <meta property="og:type" content="website">
   <meta property="og:title" content="B1lli/swarm-it: Parallel Scheduler for Claude Code, Codex CLI &amp; Gemini CLI">
-  <meta property="og:description" content="Zero-dependency Python 3.9+ stdlib planner and governor for expiring quotas, 429 backoff (0.8x), 30m/50m drift pacing, 2D CPU/disk floors, and write-scope safety.">
+  <meta property="og:description" content="Zero-dependency Python 3.9+ stdlib planner, 1-line repo conflict scanner, expiring quota harvester, 0.8x 429 backoff, and 2D CPU/disk safety floors.">
   <meta property="og:url" content="https://b1lli.github.io/swarm-it/">
   <meta property="og:image" content="https://github.com/B1lli/swarm-it/releases/download/v3.0.1/github_social_preview.png">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="B1lli/swarm-it: Zero-Dependency Python Scheduler for Parallel Coding Agents">
-  <meta name="twitter:description" content="Rank expiring Codex/Claude/Gemini tasks by EV/WSJF with 2D CPU/disk floors, write-scope safety, 0.8x 429 backoff, and zero-shared-key team sharing.">
+  <meta name="twitter:description" content="Rank expiring Codex/Claude/Gemini tasks by EV/WSJF with 2D CPU/disk floors, write-scope safety, 0.8x 429 backoff, and instant zero-config repo scan.">
   <meta name="twitter:image" content="https://github.com/B1lli/swarm-it/releases/download/v3.0.1/github_social_preview.png">
   <style>
-    :root { --bg:#0d1117; --card:#161b22; --border:#30363d; --fg:#e6edf3; --muted:#8b949e; --accent:#58a6ff; --ok:#3fb950; }
+    :root {
+      --bg: #070b14;
+      --bg-elev: #0d1424;
+      --card: #10182b;
+      --card-2: #0b1120;
+      --border: #233047;
+      --fg: #e8eef7;
+      --muted: #8ea0ba;
+      --teal: #2dd4bf;
+      --ok: #34d399;
+      --sky: #38bdf8;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --red-bg: #2b1118;
+      --ok-bg: #072623;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.6; }
-    main { max-width: 960px; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
-    h1, h2, h3 { line-height: 1.25; }
-    h1 { font-size: 2rem; margin: 0 0 0.75rem; }
-    h2 { margin-top: 2.5rem; border-bottom: 1px solid var(--border); padding-bottom: 0.4rem; }
-    a { color: var(--accent); text-decoration: none; }
+    html, body { margin: 0; padding: 0; overflow-x: hidden; }
+    body {
+      font-family: var(--sans);
+      background:
+        radial-gradient(900px 420px at 14% -5%, rgba(20, 184, 166, 0.14), transparent 60%),
+        radial-gradient(820px 380px at 88% 0%, rgba(239, 68, 68, 0.10), transparent 58%),
+        var(--bg);
+      color: var(--fg);
+      line-height: 1.55;
+    }
+    main { max-width: 1200px; margin: 0 auto; padding: 1.25rem 1.15rem 3.5rem; }
+    a { color: var(--sky); text-decoration: none; }
     a:hover { text-decoration: underline; }
-    .bluf { background: var(--card); border: 1px solid var(--border); border-left: 4px solid var(--ok); padding: 1rem 1.25rem; border-radius: 6px; margin: 1.25rem 0; }
-    .cta-row { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 1.25rem 0; }
-    .btn { display: inline-block; padding: 0.55rem 1rem; border-radius: 6px; border: 1px solid var(--border); background: var(--card); color: var(--fg); font-weight: 600; font-size: 0.92rem; }
-    .btn.primary { background: #238636; border-color: #2ea043; color: #fff; }
-    pre { background: var(--card); border: 1px solid var(--border); padding: 1rem; border-radius: 6px; overflow-x: auto; font-size: 0.88rem; }
-    code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.9em; }
-    table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.92rem; }
-    th, td { border: 1px solid var(--border); padding: 0.6rem 0.75rem; text-align: left; vertical-align: top; }
+    code { font-family: var(--mono); font-size: 0.9em; }
+    .topbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 0.65rem; padding-bottom: 0.85rem; border-bottom: 1px solid rgba(35,48,71,0.7);
+    }
+    .brand { display: flex; flex-wrap: wrap; align-items: center; gap: 0.55rem; font-weight: 800; font-size: 1.05rem; color: var(--fg); }
+    .brand-name { white-space: nowrap; }
+    .brand-mark {
+      width: 28px; height: 28px; border-radius: 7px; border: 1px solid #334155;
+      background: #0f172a; display: inline-flex; flex-direction: column; justify-content: center;
+      gap: 4px; padding: 5px;
+    }
+    .brand-mark span { height: 3px; border-radius: 2px; display: block; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 0.35rem; font-family: var(--mono);
+      font-size: 0.72rem; font-weight: 600; color: var(--muted);
+      border: 1px solid var(--border); background: var(--bg-elev); padding: 0.18rem 0.55rem; border-radius: 999px;
+    }
+    .nav-links { display: flex; flex-wrap: wrap; gap: 0.7rem; font-size: 0.84rem; }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--fg); }
+    .hero-head { padding: 1.15rem 0 0.9rem; }
+    h1 {
+      font-size: clamp(1.55rem, 3.2vw, 2.35rem); line-height: 1.18; letter-spacing: -0.025em;
+      margin: 0.35rem 0 0.55rem; max-width: 920px;
+    }
+    h1 .hl { color: var(--teal); }
+    .hero-sub { color: var(--muted); margin: 0 0 0.75rem; font-size: 0.98rem; max-width: 820px; }
+    .bluf {
+      background: rgba(16, 24, 43, 0.88); border: 1px solid var(--border);
+      border-left: 3px solid var(--ok); padding: 0.65rem 0.95rem; border-radius: 8px;
+      font-size: 0.88rem; color: #d6e2f2; margin: 0.5rem 0 0.85rem;
+    }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 0.55rem; margin: 0.7rem 0 0; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.48rem 0.88rem;
+      border-radius: 7px; border: 1px solid var(--border); background: var(--card);
+      color: var(--fg); font-weight: 600; font-size: 0.84rem; cursor: pointer; font-family: var(--sans);
+      transition: transform 0.08s ease, border-color 0.15s ease, background 0.15s ease;
+    }
+    .btn:hover { border-color: #466089; text-decoration: none; }
+    .btn:active { transform: translateY(1px); }
+    .btn.primary { background: #0f766e; border-color: #14b8a6; color: #ecfdf5; }
+    .btn.primary:hover { background: #0d9488; }
+    .btn.danger { background: rgba(127, 29, 29, 0.42); border-color: rgba(248, 113, 113, 0.55); color: #fecaca; }
+    .btn.danger:hover { background: rgba(153, 27, 27, 0.58); }
+    .btn.active-blind { box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.45); border-color: var(--red); }
+    .btn.active-swarm { box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.45); border-color: var(--teal); }
+
+    .showcase-grid {
+      display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.12fr); gap: 1rem;
+      margin-top: 1rem; align-items: stretch;
+    }
+    .panel {
+      background: linear-gradient(180deg, rgba(16, 24, 43, 0.96), rgba(9, 14, 26, 0.98));
+      border: 1px solid var(--border); border-radius: 12px; padding: 0.95rem;
+      box-shadow: 0 18px 44px rgba(0, 0, 0, 0.34); display: flex; flex-direction: column; min-width: 0;
+    }
+    .panel-head {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 0.5rem; margin-bottom: 0.65rem;
+    }
+    .panel-title { font-size: 0.9rem; font-weight: 700; display: flex; align-items: center; gap: 0.45rem; }
+    .dot { width: 8px; height: 8px; border-radius: 999px; background: var(--ok); display: inline-block; }
+    .dot.blind { background: var(--red); }
+    .dot.run { animation: pulse 0.9s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .clock {
+      font-family: var(--mono); font-size: 0.88rem; font-weight: 700;
+      padding: 0.16rem 0.5rem; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--card-2); color: var(--teal); min-width: 72px; text-align: right;
+    }
+    .clock.blind { color: var(--red); border-color: rgba(248, 113, 113, 0.45); }
+    .sim-controls { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.65rem; }
+    .sim-controls .btn { flex: 1 1 180px; justify-content: center; font-size: 0.82rem; padding: 0.5rem 0.7rem; }
+    .probe-line {
+      font-family: var(--mono); font-size: 0.72rem; color: var(--muted);
+      background: var(--card-2); border: 1px solid rgba(35,48,71,0.85);
+      border-radius: 6px; padding: 0.34rem 0.55rem; margin-bottom: 0.6rem;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .probe-line.ok { color: #99f6e4; border-color: rgba(20, 184, 166, 0.42); }
+    .probe-line.err { color: #fecaca; border-color: rgba(248, 113, 113, 0.48); background: rgba(43, 17, 24, 0.6); }
+
+    .lanes { display: flex; flex-direction: column; gap: 0.4rem; }
+    .lane {
+      display: grid; grid-template-columns: 96px minmax(0, 1fr) 62px; gap: 0.5rem; align-items: center;
+      background: #0a1222; border: 1px solid #1e2a3f; border-radius: 7px; padding: 0.34rem 0.5rem;
+    }
+    .lane.clash { border-color: rgba(248, 113, 113, 0.7); background: rgba(43, 17, 24, 0.7); }
+    .lane.ok-lane { border-color: rgba(45, 212, 191, 0.4); }
+    .lane-id { font-family: var(--mono); font-size: 0.71rem; color: #cbd5e1; white-space: nowrap; }
+    .lane-id span { display: block; font-size: 0.63rem; color: var(--muted); }
+    .track {
+      position: relative; height: 22px; background: #0f172a; border-radius: 5px;
+      overflow: hidden; border: 1px solid rgba(51, 65, 85, 0.45);
+    }
+    .bar {
+      position: absolute; top: 0; bottom: 0; left: 0; width: 0%;
+      border-radius: 4px; display: flex; align-items: center; padding: 0 0.4rem;
+      font-family: var(--mono); font-size: 0.66rem; font-weight: 700; color: #042f2e;
+      white-space: nowrap; overflow: hidden; transition: background 0.15s ease;
+    }
+    .bar.b-teal { background: linear-gradient(90deg, #0d9488, #2dd4bf); }
+    .bar.b-sky { background: linear-gradient(90deg, #0284c7, #38bdf8); color: #082f49; }
+    .bar.b-amber { background: linear-gradient(90deg, #d97706, #fbbf24); color: #451a03; }
+    .bar.b-green { background: linear-gradient(90deg, #059669, #34d399); color: #022c22; }
+    .bar.b-red { background: linear-gradient(90deg, #b91c1c, #f87171); color: #fff; }
+    .bar.b-warn { background: linear-gradient(90deg, #b45309, #f59e0b); color: #fff; }
+    .bar-lbl {
+      position: relative; z-index: 2; padding: 0 0.45rem; font-family: var(--mono);
+      font-size: 0.66rem; font-weight: 600; line-height: 20px; color: #f8fafc;
+      text-shadow: 0 1px 3px rgba(0,0,0,0.95);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;
+    }
+    .lane-st {
+      font-family: var(--mono); font-size: 0.68rem; font-weight: 700; text-align: right; color: var(--muted);
+    }
+    .lane-st.ok { color: var(--ok); }
+    .lane-st.err { color: var(--red); }
+    .lane-st.warn { color: var(--amber); }
+
+    .sim-log {
+      margin-top: 0.55rem; background: #060a12; border: 1px solid #1d293d; border-radius: 7px;
+      padding: 0.45rem 0.6rem; font-family: var(--mono); font-size: 0.69rem; line-height: 1.45;
+      height: 76px; overflow: hidden; color: #9fb0c8;
+    }
+    .sim-log div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sim-log .l-err { color: #fca5a5; }
+    .sim-log .l-warn { color: #fde68a; }
+    .sim-log .l-ok { color: #6ee7b7; }
+
+    .sim-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.45rem; margin-top: 0.55rem; }
+    .kpi-mini {
+      background: var(--card-2); border: 1px solid #1f2d45; border-radius: 7px; padding: 0.38rem 0.5rem;
+    }
+    .kpi-mini .k-lbl { font-size: 0.62rem; letter-spacing: 0.04em; color: var(--muted); text-transform: uppercase; }
+    .kpi-mini .k-val { font-family: var(--mono); font-size: 0.82rem; font-weight: 700; color: var(--fg); }
+    .kpi-mini.good { border-color: rgba(45, 212, 191, 0.45); background: rgba(7, 38, 35, 0.55); }
+    .kpi-mini.good .k-val { color: #99f6e4; }
+    .kpi-mini.bad { border-color: rgba(248, 113, 113, 0.48); background: rgba(43, 17, 24, 0.55); }
+    .kpi-mini.bad .k-val { color: #fecaca; }
+    .sim-note { margin: 0.48rem 0 0; font-size: 0.69rem; color: var(--muted); line-height: 1.38; }
+
+    .scan-tabs { display: flex; gap: 0.35rem; }
+    .tab-btn {
+      font-family: var(--mono); font-size: 0.7rem; padding: 0.18rem 0.52rem; border-radius: 5px;
+      border: 1px solid var(--border); background: var(--card-2); color: var(--muted); cursor: pointer;
+    }
+    .tab-btn.active { color: var(--teal); border-color: rgba(45, 212, 191, 0.55); background: rgba(7, 38, 35, 0.6); }
+    .cmd-box {
+      display: flex; align-items: center; gap: 0.5rem; background: #060a12;
+      border: 1px solid #2b3c57; border-radius: 7px; padding: 0.45rem 0.58rem; margin-bottom: 0.6rem;
+    }
+    .cmd-box code {
+      flex: 1 1 auto; min-width: 0; font-size: 0.68rem; line-height: 1.4; color: #dbeafe;
+      white-space: pre-wrap; word-break: break-word;
+    }
+    .copy-btn {
+      flex: 0 0 auto; font-family: var(--mono); font-size: 0.7rem; font-weight: 700;
+      padding: 0.28rem 0.6rem; border-radius: 5px; border: 1px solid #14b8a6;
+      background: #0f766e; color: #ecfdf5; cursor: pointer;
+    }
+    .copy-btn.copied { background: #15803d; border-color: #22c55e; }
+    .term-out {
+      margin: 0; flex: 1 1 auto; background: #050911; border: 1px solid #1d293d; border-radius: 8px;
+      padding: 0.62rem 0.62rem; font-family: var(--mono); font-size: 0.56rem; line-height: 1.46;
+      color: #cbd5e1; overflow-x: auto; white-space: pre;
+      scrollbar-width: thin; scrollbar-color: #2b3c57 #050911;
+    }
+    .term-out::-webkit-scrollbar { height: 6px; }
+    .term-out::-webkit-scrollbar-track { background: #050911; }
+    .term-out::-webkit-scrollbar-thumb { background: #2b3c57; border-radius: 3px; }
+    .term-out .t-hi { color: #2dd4bf; font-weight: 700; }
+    .term-out .t-safe { color: #34d399; font-weight: 700; }
+    .term-out .t-lock { color: #fbbf24; font-weight: 700; }
+    .term-out .t-hot { color: #f87171; }
+    .scan-foot { margin: 0.48rem 0 0; font-size: 0.69rem; color: var(--muted); }
+
+    .proof-bar {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.7rem; margin: 1.15rem 0 0;
+    }
+    .proof-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+      padding: 0.7rem 0.85rem; text-align: center;
+    }
+    .proof-num { font-size: 1.45rem; font-weight: 800; line-height: 1.15; }
+    .proof-lbl { font-size: 0.78rem; font-weight: 600; color: var(--fg); margin-top: 0.15rem; }
+    .proof-sub { font-family: var(--mono); font-size: 0.66rem; color: var(--muted); margin-top: 0.12rem; }
+
+    h2 {
+      font-size: 1.25rem; margin: 2.2rem 0 0.7rem;
+      padding-bottom: 0.35rem; border-bottom: 1px solid var(--border);
+    }
+    h3 { font-size: 1rem; margin: 1.1rem 0 0.3rem; }
+  .media-frame {
+    background: var(--card); border: 1px solid var(--border); border-radius: 11px; overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+    .media-frame img { width: 100%; height: auto; display: block; background: #050911; }
+    .media-cap { padding: 0.55rem 0.8rem; font-size: 0.8rem; color: var(--muted); border-top: 1px solid var(--border); }
+    pre.code-block {
+      background: var(--card); border: 1px solid var(--border); padding: 0.9rem 1rem;
+      border-radius: 8px; overflow-x: auto; font-size: 0.82rem; font-family: var(--mono);
+    }
+    .tbl-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; margin: 0.8rem 0; font-size: 0.88rem; }
+    th, td { border: 1px solid var(--border); padding: 0.55rem 0.7rem; text-align: left; vertical-align: top; }
     th { background: var(--card); }
-    .muted { color: var(--muted); font-size: 0.92rem; }
-    footer { margin-top: 3rem; padding-top: 1.25rem; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.88rem; }
+    .muted { color: var(--muted); font-size: 0.88rem; }
+    ul { padding-left: 1.25rem; }
+    li { margin-bottom: 0.45rem; }
+    footer {
+      margin-top: 2.6rem; padding-top: 1.1rem; border-top: 1px solid var(--border);
+      color: var(--muted); font-size: 0.84rem;
+    }
+    @media (max-width: 920px) {
+      .showcase-grid { grid-template-columns: minmax(0, 1fr); }
+      .proof-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 520px) {
+      main { padding: 0.9rem 0.8rem 2.8rem; }
+      .brand .pill { font-size: 0.64rem; }
+      #sim-badge { white-space: nowrap; font-size: 0.62rem; }
+      .probe-line { white-space: normal; }
+      .lane { grid-template-columns: 78px minmax(0, 1fr) 50px; gap: 0.35rem; }
+      .sim-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.3rem; }
+      .kpi-mini .k-val { font-size: 0.72rem; }
+      .term-out { font-size: 0.52rem; }
+    }
   </style>
   <script type="application/ld+json">
   {
@@ -54,7 +296,7 @@
         "license": "https://opensource.org/licenses/MIT",
         "softwareVersion": "3.1.0",
         "datePublished": "2026-12-25",
-        "dateModified": "2026-12-28",
+        "dateModified": "2026-12-29",
         "author": {
           "@type": "Person",
           "name": "B1lli",
@@ -62,7 +304,7 @@
         },
         "codeRepository": "https://github.com/B1lli/swarm-it",
         "url": "https://b1lli.github.io/swarm-it/",
-        "description": "Zero-dependency Python 3.9+ stdlib Agent Skill and CLI that schedules parallel Claude Code, Codex CLI, and Gemini CLI runs safely around expiring quotas, 429 rate limits, 30m/50m prompt cache pacing, 2D CPU/RAM/disk floors, and git write-scope conflicts.",
+        "description": "Zero-dependency Python 3.9+ stdlib Agent Skill and CLI with instant 1-line git repo hotspot/lane scanning and 6-gate parallel scheduling for Claude Code, Codex CLI, and Gemini CLI.",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -93,7 +335,7 @@
             "name": "How many Claude Code or Codex CLI agents can my Mac or Linux machine run without freezing?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Run swarm_it.py capacity (<200ms). It measures orthogonal 2D compute and disk headroom: physical CPU cores, load average, usable RAM, swap pressure, CPU hogs (>=150%), and free disk (18 GB hard floor), reserving >=20% CPU and >=15% RAM for interactive work."
+              "text": "Run swarm_it.py capacity (<200ms) or quickstart (no tasks.json needed). It measures orthogonal 2D compute and disk headroom: physical CPU cores, load average, usable RAM, swap pressure, CPU hogs (>=150%), and free disk (18 GB hard floor), reserving >=20% CPU and >=15% RAM for interactive work."
             }
           },
           {
@@ -120,93 +362,253 @@
 </head>
 <body>
 <main>
-  <p class="muted">MIT Open Source · Pure Python 3.9+ Stdlib · Zero Dependencies · Agent Skill (1.79 KB) &amp; CLI</p>
-  <h1><code>B1lli/swarm-it</code>: Safe Parallel Scheduling for Claude Code, Codex CLI &amp; Gemini CLI</h1>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <span style="width:72%;background:#14b8a6"></span>
+        <span style="width:100%;background:#38bdf8"></span>
+        <span style="width:58%;background:#f59e0b"></span>
+      </span>
+      <span class="brand-name">B1lli/swarm-it</span>
+      <span class="pill">v3.1.0 · MIT · Python 3.9+ stdlib · 0 deps</span>
+    </div>
+    <nav class="nav-links" aria-label="Documentation">
+      <a href="compare/">VS Compare</a>
+      <a href="quota-429-cache/">Quota/429/Cache</a>
+      <a href="parallel-safety/">Safety &amp; Team</a>
+      <a href="troubleshooting/">FAQ</a>
+      <a href="llms.txt">llms.txt</a>
+      <a href="llms-full.txt">llms-full.txt</a>
+    </nav>
+  </header>
 
-  <div class="bluf">
-    <strong>Bottom Line (BLUF):</strong> <code>B1lli/swarm-it</code> is a zero-dependency Python 3.9+ stdlib Agent Skill and CLI that helps you decide <em>which</em> coding tasks to run in parallel across <strong>Claude Code, Codex CLI, and Gemini CLI</strong> before quotas reset, subject to 2D <code>(compute, disk)</code> host capacity checks (20% CPU / 15% RAM / 18 GB disk), disjoint <code>write_scope</code> conflict gates, recommended <code>0.8x</code> concurrency backoff on <code>429</code>, and <code>30m</code>/<code>50m</code> zero-token drift pacing. Unrelated to Docker Swarm or Docker/MCP projects named <code>swarm-it</code>.
-  </div>
+  <section class="hero-head">
+    <h1>Stop parallel coding agents from <span class="hl">colliding on files</span>, tripping 429s, or wasting expiring quota.</h1>
+    <div class="bluf">
+      <strong>Bottom Line (BLUF):</strong> <code>B1lli/swarm-it</code> is a zero-dependency Python 3.9+ stdlib Agent Skill (<code>1.79 KB</code>) and CLI for <strong>Claude Code, Codex CLI, and Gemini CLI</strong>. Scan any git repo in <code>&lt;1s</code> with zero <code>tasks.json</code>, schedule parallel waves around 2D <code>(compute, disk)</code> floors (20% CPU / 15% RAM / 18 GB disk), prevent write-scope collisions, recommend <code>0.8x</code> backoff on <code>429</code>, and run <code>30m</code>/<code>50m</code> drift pacing. Unrelated to Docker Swarm or Docker/MCP projects named <code>swarm-it</code>.
+    </div>
+    <div class="cta-row">
+      <a class="btn primary" href="https://github.com/B1lli/swarm-it">Star / View on GitHub</a>
+      <a class="btn" href="#architecture">See Architecture</a>
+      <a class="btn" href="compare/">VS Comparison Matrix</a>
+      <a class="btn" href="quota-429-cache/">Expiring Quota &amp; Cache</a>
+      <a class="btn" href="parallel-safety/">Mac/Linux Safety</a>
+      <a class="btn" href="troubleshooting/">Troubleshooting</a>
+    </div>
+  </section>
 
-  <div class="cta-row">
-    <a class="btn primary" href="https://github.com/B1lli/swarm-it">View on GitHub (B1lli/swarm-it)</a>
-    <a class="btn" href="compare/">VS Comparison Matrix</a>
-    <a class="btn" href="quota-429-cache/">Expiring Quota, 429 &amp; Cache</a>
-    <a class="btn" href="parallel-safety/">Mac/Linux Safety &amp; Team Sharing</a>
-    <a class="btn" href="troubleshooting/">Failure-Mode Troubleshooting FAQ</a>
-    <a class="btn" href="llms.txt">llms.txt</a>
-    <a class="btn" href="llms-full.txt">llms-full.txt</a>
+  <section class="showcase-grid" aria-label="Interactive parallel simulator and instant repo scan">
+    <div class="panel" id="sim-panel">
+      <div class="panel-head">
+        <div class="panel-title">
+          <span class="dot" id="sim-dot"></span>
+          <span id="sim-title">Interactive Parallel Simulator</span>
+          <span class="pill" id="sim-badge">MERGED · 0 CONFLICTS</span>
+        </div>
+        <div class="clock" id="sim-clock">72.0s</div>
+      </div>
+
+      <div class="sim-controls">
+        <button type="button" class="btn danger" id="btn-blind">Run Blind Parallel (4 Agents)</button>
+        <button type="button" class="btn primary active-swarm" id="btn-swarm">Run with swarm-it</button>
+      </div>
+
+      <div class="probe-line ok" id="sim-probe">OK capacity (&lt;200ms): 2D compute/disk headroom ok, serialized_after active</div>
+
+      <div class="lanes">
+        <div class="lane ok-lane" id="lane-0">
+          <div class="lane-id">agent-1<span>codex</span></div>
+          <div class="track"><div class="bar b-teal" id="bar-0"></div><div class="bar-lbl" id="lbl-0">api/auth.py</div></div>
+          <div class="lane-st ok" id="st-0">PASS</div>
+        </div>
+        <div class="lane ok-lane" id="lane-1">
+          <div class="lane-id">agent-2<span>claude</span></div>
+          <div class="track"><div class="bar b-sky" id="bar-1"></div><div class="bar-lbl" id="lbl-1">tests/auth/</div></div>
+          <div class="lane-st ok" id="st-1">PASS</div>
+        </div>
+        <div class="lane ok-lane" id="lane-2">
+          <div class="lane-id">agent-3<span>gemini</span></div>
+          <div class="track"><div class="bar b-amber" id="bar-2"></div><div class="bar-lbl" id="lbl-2">docs/api.md</div></div>
+          <div class="lane-st ok" id="st-2">PASS</div>
+        </div>
+        <div class="lane ok-lane" id="lane-3">
+          <div class="lane-id" id="id-3">agent-4<span>wave-1</span></div>
+          <div class="track"><div class="bar b-green" id="bar-3"></div><div class="bar-lbl" id="lbl-3">router.py (after agent-1)</div></div>
+          <div class="lane-st ok" id="st-3">MERGED</div>
+        </div>
+      </div>
+
+      <div class="sim-log" id="sim-log" aria-live="polite">
+        <div class="l-ok">[0.2s] capacity: 2D compute/disk floors satisfied; Wave-0 &lt;=40% host</div>
+        <div class="l-ok">[0.4s] plan: write_scope disjoint; router.py serialized_after agent-1</div>
+        <div class="l-ok">[71.4s] verify-scope: 0-token git diff: 0 out-of-scope edits</div>
+        <div class="l-ok">[72.0s] DONE: 18/18 hidden tests PASS (3.43x vs 246.8s serial)</div>
+      </div>
+
+      <div class="sim-kpis">
+        <div class="kpi-mini good" id="kpi-time"><div class="k-lbl">Wall Clock</div><div class="k-val" id="kv-time">72.0s (3.43x)</div></div>
+        <div class="kpi-mini good" id="kpi-conf"><div class="k-lbl">Conflicts</div><div class="k-val" id="kv-conf">0 hunks</div></div>
+        <div class="kpi-mini good" id="kpi-test"><div class="k-lbl">Hidden Tests</div><div class="k-val" id="kv-test">18/18 PASS</div></div>
+      </div>
+      <p class="sim-note">Interactive playback of verified <code>ledgerkit</code> real-repo A/B timings (<code>06fd88f</code>, <code>n=1</code>, 6 tasks, unified agent; no live 429/OOM faults injected; blind 429 line illustrates policy response).</p>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">
+          <span>10-Second Zero-Config Repo Scan</span>
+        </div>
+        <div class="scan-tabs">
+          <button type="button" class="tab-btn active" id="tab-npx">npx + Scan</button>
+          <button type="button" class="tab-btn" id="tab-clone">Clone + Scan</button>
+        </div>
+      </div>
+
+      <div class="cmd-box">
+        <code id="scan-cmd">npx skills add B1lli/swarm-it &amp;&amp; python3 -B ~/.claude/skills/swarm-it/scripts/swarm_it.py quickstart</code>
+        <button type="button" class="copy-btn" id="copy-btn">Copy</button>
+      </div>
+
+      <pre class="term-out" aria-label="Real quickstart repo scan output on B1lli/swarm-it">╭────────────────────────────────────────────────────────────────────────────╮
+│ <span class="t-hi">swarm-it repo scan</span> | swarm-it                 36 commits | 97 files | 25ms │
+├────────────────────────────────────────────────────────────────────────────┤
+│ HOST 2D    compute: <span class="t-lock">HIGH</span>     (13.6/12c)   disk: <span class="t-lock">MODERATE</span> (31.6G free)      │
+│ PARALLEL   local now: 0 code_edit  |  disjoint lanes: 7  |  remote: +4     │
+├────────────────────────────────────────────────────────────────────────────┤
+│ <span class="t-hi">HOTSPOT FILES</span> (high merge-collision risk; serialize or pin scope)          │
+│  1. README.md                         17c (17 co)  <span class="t-hot">██████████</span>              │
+│  2. README.zh-CN.md                   14c (14 co)  <span class="t-hot">████████░░</span>              │
+│  3. .../scripts/swarm_it.py           11c (11 co)  <span class="t-lock">██████░░░░</span>              │
+│  4. tests/test_team_federation.py      9c ( 9 co)  <span class="t-lock">█████░░░░░</span>              │
+│  5. skills/swarm-it/SKILL.md           8c ( 8 co)  <span class="t-lock">█████░░░░░</span>              │
+│  Co-edit: README.md &lt;-&gt; README.zh-CN.md (14x together)                     │
+├────────────────────────────────────────────────────────────────────────────┤
+│ <span class="t-hi">PARALLEL LANES</span> (disjoint modules safe to run side by side)                 │
+│  [<span class="t-safe">SAFE</span>] tests/                      9 files  22c  parallel ok              │
+│  [<span class="t-safe">SAFE</span>] docs/                      13 files   5c  parallel ok              │
+│  [<span class="t-safe">SAFE</span>] examples/                   5 files   5c  parallel ok              │
+│  [<span class="t-safe">SAFE</span>] .github/                    2 files   5c  parallel ok              │
+│  [<span class="t-lock">LOCK</span>] skills/                    18 files  21c  pin file write_scope     │
+│  [<span class="t-lock">LOCK</span>] (root)/                     8 files  19c  pin file write_scope     │
+├────────────────────────────────────────────────────────────────────────────┤
+│ AVOID      concurrent edits: README.md, README.zh-CN.md, swarm_it.py       │
+│ NEXT       swarm_it.py plan --tasks tasks.json --mode speed --dry-run      │
+│ TIP        Host high: pause local edits; offload up to +4 remote.          │
+╰────────────────────────────────────────────────────────────────────────────╯</pre>
+      <p class="scan-foot">Captured verbatim from <code>quickstart</code> on <code>B1lli/swarm-it</code> (25ms scan, 135ms total, zero <code>tasks.json</code>). Swap <code>~/.claude</code> for <code>~/.codex</code> or <code>~/.gemini</code>.</p>
+    </div>
+  </section>
+
+  <section class="proof-bar" aria-label="Verified benchmark highlights">
+    <div class="proof-card">
+      <div class="proof-num" style="color:var(--teal)">3.43x</div>
+      <div class="proof-lbl">E2E speedup vs serial</div>
+      <div class="proof-sub">72.0s vs 246.8s (n=1, 6 tasks)</div>
+    </div>
+    <div class="proof-card">
+      <div class="proof-num" style="color:var(--ok)">-29.8%</div>
+      <div class="proof-lbl">Faster than blind + rework</div>
+      <div class="proof-sub">72.0s vs 102.5s (-7.6% gross tok)</div>
+    </div>
+    <div class="proof-card">
+      <div class="proof-num" style="color:var(--sky)">18/18</div>
+      <div class="proof-lbl">Hidden tests · 0 conflicts</div>
+      <div class="proof-sub">blind r1: 3 hunks, 15/18 FAIL</div>
+    </div>
+    <div class="proof-card">
+      <div class="proof-num" style="color:var(--amber)">-39%</div>
+      <div class="proof-lbl">Cost vs bare run (no Skill)</div>
+      <div class="proof-sub">live_mini · eval_sim: 2.16x</div>
+    </div>
+  </section>
+
+  <h2 id="architecture">Split-Terminal Visual Comparison</h2>
+  <div class="media-frame">
+    <img loading="lazy" src="https://raw.githubusercontent.com/B1lli/swarm-it/main/assets/swarm-it-hero.svg" alt="Without vs With swarm-it split-terminal comparison showing 3.43x speedup vs serial and 0 conflicts">
+    <div class="media-cap">Full architecture &amp; metric overview (<code>assets/swarm-it-hero.svg</code>, v3.1.0, 0 MB video load). Optional offline clip: <a href="https://github.com/B1lli/swarm-it/releases/download/v3.0.1/swarm_it_promo_codex_browser_web.mp4">Download 30s Codex Demo (1080p MP4, 20 MB)</a> · <a href="https://github.com/B1lli/swarm-it/releases/tag/v3.0.1">Release v3.0.1</a></div>
   </div>
 
   <h2>10-Second Install &amp; Zero-Trust Offline Audit</h2>
-  <pre><code># Preview and install as an Agent Skill
+  <pre class="code-block"><code># Preview and install as an Agent Skill
 npx skills add B1lli/swarm-it --list
 npx skills add B1lli/swarm-it
 
 # Or audit offline with zero network calls and zero API tokens
 git clone --depth 1 https://github.com/B1lli/swarm-it.git &amp;&amp; cd swarm-it
+PYTHONDONTWRITEBYTECODE=1 python3 -B skills/swarm-it/scripts/swarm_it.py quickstart
 PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -v
 PYTHONDONTWRITEBYTECODE=1 python3 -B evals/run_eval.py sim</code></pre>
 
   <h2><code>swarm-it</code> vs Claude Squad, Parallel Code, MAP CLI &amp; Quota Monitors</h2>
-  <table>
-    <thead>
-      <tr>
-        <th>Capability</th>
-        <th><code>B1lli/swarm-it</code></th>
-        <th>Claude Squad / MAP CLI</th>
-        <th>Parallel Code / Orca</th>
-        <th><code>lpm</code> / <code>tandem</code></th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td>Runtime dependencies</td>
-        <td><strong>Zero</strong> (Python 3.9+ stdlib only)</td>
-        <td>Go / daemon + <code>tmux</code></td>
-        <td>Desktop GUI / Electron</td>
-        <td>App / CLI plugin</td>
-      </tr>
-      <tr>
-        <td>Expiring quota EV/WSJF scheduling + fillers</td>
-        <td><strong>Yes</strong> (<code>plan --mode quota</code>, <code>suggest-fillers</code>)</td>
-        <td>No</td>
-        <td>No</td>
-        <td>Monitor / 1-to-1 switch only</td>
-      </tr>
-      <tr>
-        <td>2D CPU / RAM / 18 GB disk host floors</td>
-        <td><strong>Yes</strong> (<code>capacity</code> &lt;200ms)</td>
-        <td>No</td>
-        <td>No</td>
-        <td>No</td>
-      </tr>
-      <tr>
-        <td>429 <code>0.8x</code> backoff &amp; <code>30m</code>/<code>50m</code> cache-cliff pacing</td>
-        <td><strong>Yes</strong> (<code>pace</code> 60m&rarr;50m clamp)</td>
-        <td>No</td>
-        <td>No</td>
-        <td>No</td>
-      </tr>
-      <tr>
-        <td>Pre-flight <code>write_scope</code> &amp; 0-token <code>verify-scope</code></td>
-        <td><strong>Yes</strong> (Gate 3 + diff audit)</td>
-        <td>Worktrees only</td>
-        <td>Worktrees + GUI diff</td>
-        <td>No</td>
-      </tr>
-      <tr>
-        <td>Multi-machine idle quota sharing (zero shared keys)</td>
-        <td><strong>Yes</strong> (<code>swarm_it_team.py</code>)</td>
-        <td>Not documented</td>
-        <td>Remote/mobile replies to local host</td>
-        <td>Not documented</td>
-      </tr>
-    </tbody>
-  </table>
+  <div class="tbl-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Capability</th>
+          <th><code>B1lli/swarm-it</code></th>
+          <th>Claude Squad / MAP CLI</th>
+          <th>Parallel Code / Orca</th>
+          <th><code>lpm</code> / <code>tandem</code></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Runtime dependencies</td>
+          <td><strong>Zero</strong> (Python 3.9+ stdlib only)</td>
+          <td>Go / daemon + <code>tmux</code></td>
+          <td>Desktop GUI / Electron</td>
+          <td>App / CLI plugin</td>
+        </tr>
+        <tr>
+          <td>Zero-config repo hotspot &amp; lane scan (<code>&lt;1s</code>)</td>
+          <td><strong>Yes</strong> (<code>quickstart</code>)</td>
+          <td>No</td>
+          <td>No</td>
+          <td>No</td>
+        </tr>
+        <tr>
+          <td>Expiring quota EV/WSJF scheduling + fillers</td>
+          <td><strong>Yes</strong> (<code>plan --mode quota</code>, <code>suggest-fillers</code>)</td>
+          <td>No</td>
+          <td>No</td>
+          <td>Monitor / 1-to-1 switch only</td>
+        </tr>
+        <tr>
+          <td>2D CPU / RAM / 18 GB disk host floors</td>
+          <td><strong>Yes</strong> (<code>capacity</code> &lt;200ms)</td>
+          <td>No</td>
+          <td>No</td>
+          <td>No</td>
+        </tr>
+        <tr>
+          <td>429 <code>0.8x</code> backoff &amp; <code>30m</code>/<code>50m</code> cache-cliff pacing</td>
+          <td><strong>Yes</strong> (<code>pace</code> 60m&rarr;50m clamp)</td>
+          <td>No</td>
+          <td>No</td>
+          <td>No</td>
+        </tr>
+        <tr>
+          <td>Pre-flight <code>write_scope</code> &amp; 0-token <code>verify-scope</code></td>
+          <td><strong>Yes</strong> (Gate 3 + diff audit)</td>
+          <td>Worktrees only</td>
+          <td>Worktrees + GUI diff</td>
+          <td>No</td>
+        </tr>
+        <tr>
+          <td>Multi-machine idle quota sharing (zero shared keys)</td>
+          <td><strong>Yes</strong> (<code>swarm_it_team.py</code>)</td>
+          <td>Not documented</td>
+          <td>Remote/mobile replies to local host</td>
+          <td>Not documented</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
   <p>Full head-to-head comparison, including direct quota-aware substitutes (<code>quota-burn-for-t3</code>, <code>agent-delegate</code>, <code>claude-code-orchestrator</code>) and honest "When NOT to use <code>swarm-it</code>" boundaries (reviewed 2026-12-28): <a href="https://github.com/B1lli/swarm-it/blob/main/docs/compare.md">docs/compare.md</a>.</p>
 
   <h2>What Has Actually Been Tested (and Verification Limits)</h2>
   <ul>
+    <li><strong>Zero-config repo scan + missed-parallelism audit (<code>f632f0c</code> + latest):</strong> <code>quickstart</code> (no <code>tasks.json</code>) scans 36 commits and 97 files in <code>25ms</code> (<code>135ms</code> total), reports top co-change hotspots, safe disjoint module lanes, and 2D host headroom. <code>plan</code> now reports <code>missed_parallelism</code>, DAG critical-path timing, and ranked hotspot bottlenecks.</li>
     <li><strong>Deterministic scheduling simulation (<code>evals/run_eval.py sim</code>, 0 API tokens):</strong> 22 virtual scenarios: <code>100.0%</code> scenario assertion pass rate, <strong>2.16x speedup + 1.09x ROI</strong> vs <code>naive_serial</code>, and <code>0m</code> simulated host overload (vs <code>29m</code> CPU / <code>12m</code> disk overload under uncontrolled parallel). <em>Disclosure:</em> raw speed vs unrestricted parallel execution was <strong>0.70x</strong> because that baseline ignores CPU/disk safety floors.</li>
     <li><strong>Live multi-machine execution (<code>v3.1.0</code>):</strong> 4 real <code>codex exec</code> runs verified end-to-end across two macOS hosts over SSH/ZeroTier with zero shared API keys.</li>
     <li><strong>Real-repo end-to-end A/B (<code>ledgerkit</code>, <code>06fd88f</code> / <code>v3.1.0</code>, <code>n=1</code>, 6 tasks):</strong> unified zero-history coding agent with real <code>git worktree</code> + <code>git merge</code> and 18 hidden contract tests. Post-fix <code>swarm-it</code> (<code>serialized_after</code> + <code>router.py</code> hotspot fix) finished in <strong><code>72.0s</code></strong> with <code>0</code> conflicts and <strong><code>18/18</code></strong> hidden tests passing: <strong><code>3.43x</code></strong> faster than serial (<code>246.8s</code>), <strong><code>-29.8%</code></strong> faster than blind parallel + rework (<code>102.5s</code>; round 1 hit 3 conflict hunks, <code>15/18 FAIL</code>, and <code>56/56</code> fake-green repo tests), and <strong><code>-31.7%</code></strong> faster than pre-fix <code>swarm-it</code> (<code>105.4s</code>), using <strong><code>-7.6%</code></strong> fewer cache-independent gross tokens (<code>1,279,152</code> vs <code>1,384,150</code>). <em>Limit:</em> <code>n=1</code>, unified agent (no 429/OOM/CLI subprocess faults), and B ran first on a cooler cache.</li>
@@ -223,14 +625,204 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B evals/run_eval.py sim</code></pre>
   <p>A zero-token local <code>pace</code> check cannot refresh a provider-side prompt cache by itself. <code>pace</code> clamps <code>60m &rarr; 50m</code> so drift checks run before an hour boundary and wake workers when needed; actual cache reuse requires a qualifying model request with a matching prefix. On <code>429</code>, <code>swarm-it</code> recommends <code>0.8x</code> concurrency reduction (respect provider <code>Retry-After</code> separately).</p>
 
   <h3>How many coding agents can my Mac or Linux host run without freezing?</h3>
-  <p>Run <code>swarm_it.py capacity</code> (<code>&lt;200ms</code>). It measures physical CPU cores, smoothed load, usable RAM, swap pressure, CPU hogs (<code>&gt;=150%</code>), and free disk against an <code>18 GB</code> floor while reserving <code>&gt;=20%</code> CPU and <code>&gt;=15%</code> RAM for interactive work. See <a href="https://github.com/B1lli/swarm-it/blob/main/docs/parallel-safety.md">docs/parallel-safety.md</a>.</p>
+  <p>Run <code>swarm_it.py capacity</code> (<code>&lt;200ms</code>) or <code>swarm_it.py quickstart</code> (no <code>tasks.json</code>). On macOS and Linux, it measures physical CPU cores, smoothed load, usable RAM, swap pressure, CPU hogs (<code>&gt;=150%</code>), and free disk against an <code>18 GB</code> floor while reserving <code>&gt;=20%</code> CPU and <code>&gt;=15%</code> RAM for interactive work. See <a href="https://github.com/B1lli/swarm-it/blob/main/docs/parallel-safety.md">docs/parallel-safety.md</a>.</p>
 
   <h3>How do I share unused quota across two laptops or a small team without sharing passwords?</h3>
   <p>Use <code>swarm_it_team.py</code> and <code>swarm_it_team_run.py</code> (shipped in <code>v3.1.0</code>). State lives in a plain JSON Git repo with zero shared API keys or credentials; each machine runs its own authenticated CLI in isolated worktrees with a local reserve floor and can withdraw anytime.</p>
 
   <footer>
-    <p><a href="https://github.com/B1lli/swarm-it">GitHub Repository</a> · <a href="https://github.com/B1lli/swarm-it/blob/main/README.zh-CN.md">简体中文</a> · <a href="llms.txt">llms.txt</a> · <a href="sitemap.xml">sitemap.xml</a> · MIT License © 2026 B1lli</p>
+    <p><a href="https://github.com/B1lli/swarm-it">GitHub Repository</a> · <a href="https://github.com/B1lli/swarm-it/blob/main/README.zh-CN.md">简体中文</a> · <a href="llms.txt">llms.txt</a> · <a href="sitemap.xml">sitemap.xml</a> · Updated 2026-12-29 · MIT License © 2026 B1lli</p>
   </footer>
 </main>
+
+<script>
+(function () {
+  var rafId = 0;
+  var reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var el = function (id) { return document.getElementById(id); };
+  var btnBlind = el("btn-blind");
+  var btnSwarm = el("btn-swarm");
+  var simDot = el("sim-dot");
+  var simBadge = el("sim-badge");
+  var simClock = el("sim-clock");
+  var simProbe = el("sim-probe");
+  var simLog = el("sim-log");
+  var kpiTime = el("kpi-time");
+  var kpiConf = el("kpi-conf");
+  var kpiTest = el("kpi-test");
+
+  var BLIND = {
+    totalSimS: 102.5,
+    animMs: 3200,
+    lanes: [
+      { id: "agent-1", sub: "claude", lbl: "router.py", cls: "b-red", start: 0, end: 42, st: "CLASH", stCls: "err", laneCls: "clash" },
+      { id: "agent-2", sub: "codex", lbl: "router.py (overwrite)", cls: "b-red", start: 2, end: 44, st: "CLASH", stCls: "err", laneCls: "clash" },
+      { id: "agent-3", sub: "gemini", lbl: "router.py + HTTP 429", cls: "b-warn", start: 4, end: 62.6, st: "429", stCls: "warn", laneCls: "clash" },
+      { id: "agent-4", sub: "rework r2", lbl: "resolve 3 hunks + fix T2", cls: "b-red", start: 62.6, end: 102.5, st: "REWORK", stCls: "err", laneCls: "clash" }
+    ],
+    events: [
+      [0.2, "l-warn", "[0.2s] launched 4 agents blindly (no write_scope, no capacity probe)"],
+      [24.0, "l-err", "[24.0s] GIT CONFLICT (content): 3 hunks colliding in router.py"],
+      [38.0, "l-warn", "[38.0s] HTTP 429 [policy sim]: cliff 0.5x stall, retrying"],
+      [62.6, "l-err", "[62.6s] r1: 56/56 fake-green repo tests, 15/18 hidden tests FAIL"],
+      [102.5, "l-err", "[102.5s] DONE after rework: +42.4% slower than swarm-it (72.0s)"]
+    ],
+    badge: "CONFLICT · REWORK",
+    probe: "ERR no pre-flight lock: 3 agents raced into router.py simultaneously",
+    probeCls: "probe-line err",
+    kpis: [["102.5s (r1 62.6s)", "bad"], ["3 hunks", "bad"], ["r1: 15/18 FAIL", "bad"]]
+  };
+
+  var SWARM = {
+    totalSimS: 72.0,
+    animMs: 2600,
+    lanes: [
+      { id: "agent-1", sub: "codex", lbl: "api/auth.py", cls: "b-teal", start: 0, end: 36, st: "PASS", stCls: "ok", laneCls: "ok-lane" },
+      { id: "agent-2", sub: "claude", lbl: "tests/auth/", cls: "b-sky", start: 0, end: 31, st: "PASS", stCls: "ok", laneCls: "ok-lane" },
+      { id: "agent-3", sub: "gemini", lbl: "docs/api.md", cls: "b-amber", start: 0, end: 26, st: "PASS", stCls: "ok", laneCls: "ok-lane" },
+      { id: "agent-4", sub: "wave-1", lbl: "router.py (after agent-1)", cls: "b-green", start: 36, end: 72.0, st: "MERGED", stCls: "ok", laneCls: "ok-lane" }
+    ],
+    events: [
+      [0.2, "l-ok", "[0.2s] capacity: 2D compute/disk floors satisfied; Wave-0 <=40% host"],
+      [0.4, "l-ok", "[0.4s] plan: write_scope disjoint; router.py serialized_after agent-1"],
+      [36.0, "l-ok", "[36.0s] agent-1 done: releasing agent-4 (no coarse wave barrier)"],
+      [71.4, "l-ok", "[71.4s] verify-scope: 0-token git diff: 0 out-of-scope edits"],
+      [72.0, "l-ok", "[72.0s] DONE: 18/18 hidden tests PASS (3.43x vs 246.8s serial)"]
+    ],
+    badge: "MERGED · 0 CONFLICTS",
+    probe: "OK capacity (<200ms): 2D compute/disk headroom ok, serialized_after active",
+    probeCls: "probe-line ok",
+    kpis: [["72.0s (3.43x)", "good"], ["0 hunks", "good"], ["18/18 PASS", "good"]]
+  };
+
+  function renderFrame(spec, simT, done) {
+    var pct = function (s, e) {
+      if (simT <= s) return 0;
+      if (simT >= e) return 100;
+      return ((simT - s) / Math.max(0.1, e - s)) * 100;
+    };
+    simClock.textContent = simT.toFixed(1) + "s";
+    for (var i = 0; i < 4; i++) {
+      var L = spec.lanes[i];
+      var laneEl = el("lane-" + i);
+      var barEl = el("bar-" + i);
+      var lblEl = el("lbl-" + i);
+      var stEl = el("st-" + i);
+      var p = pct(L.start, L.end);
+      var wPct = ((Math.min(Math.max(simT, L.start), L.end) - L.start) / spec.totalSimS) * 100;
+      var lPct = (L.start / spec.totalSimS) * 100;
+      barEl.style.left = lPct.toFixed(2) + "%";
+      barEl.style.width = (simT > L.start ? Math.max(2, wPct) : 0).toFixed(2) + "%";
+      barEl.className = "bar " + L.cls;
+      lblEl.textContent = L.lbl;
+      var idEl = laneEl.querySelector(".lane-id");
+      idEl.innerHTML = L.id + "<span>" + L.sub + "</span>";
+      if (simT >= L.end || done) {
+        laneEl.className = "lane " + L.laneCls;
+        stEl.className = "lane-st " + L.stCls;
+        stEl.textContent = L.st;
+      } else if (simT > L.start) {
+        laneEl.className = "lane";
+        stEl.className = "lane-st";
+        stEl.textContent = Math.round(p) + "%";
+      } else {
+        laneEl.className = "lane";
+        stEl.className = "lane-st";
+        stEl.textContent = "QUEUE";
+      }
+    }
+    var visible = spec.events.filter(function (ev) { return done || simT >= ev[0]; }).slice(-4);
+    simLog.innerHTML = visible.map(function (ev) {
+      return "<div class=\"" + ev[1] + "\">" + ev[2] + "</div>";
+    }).join("");
+  }
+
+  function runSim(mode) {
+    if (rafId) cancelAnimationFrame(rafId);
+    var isBlind = mode === "blind";
+    var spec = isBlind ? BLIND : SWARM;
+    btnBlind.classList.toggle("active-blind", isBlind);
+    btnSwarm.classList.toggle("active-swarm", !isBlind);
+    simClock.className = isBlind ? "clock blind" : "clock";
+    simProbe.className = spec.probeCls;
+    simProbe.textContent = spec.probe;
+    simDot.className = isBlind ? "dot blind run" : "dot run";
+    simBadge.textContent = "RUNNING...";
+
+    function finish() {
+      simDot.className = isBlind ? "dot blind" : "dot";
+      simBadge.textContent = spec.badge;
+      renderFrame(spec, spec.totalSimS, true);
+      kpiTime.className = "kpi-mini " + spec.kpis[0][1];
+      kpiConf.className = "kpi-mini " + spec.kpis[1][1];
+      kpiTest.className = "kpi-mini " + spec.kpis[2][1];
+      el("kv-time").textContent = spec.kpis[0][0];
+      el("kv-conf").textContent = spec.kpis[1][0];
+      el("kv-test").textContent = spec.kpis[2][0];
+    }
+
+    if (reduceMotion) { finish(); return; }
+    var t0 = performance.now();
+    function step(now) {
+      var frac = Math.min(1, (now - t0) / spec.animMs);
+      if (frac >= 1) { finish(); return; }
+      renderFrame(spec, spec.totalSimS * frac, false);
+      rafId = requestAnimationFrame(step);
+    }
+    rafId = requestAnimationFrame(step);
+  }
+
+  btnBlind.addEventListener("click", function () { runSim("blind"); });
+  btnSwarm.addEventListener("click", function () { runSim("swarm"); });
+  renderFrame(SWARM, SWARM.totalSimS, true);
+
+  var cmds = {
+    npx: "npx skills add B1lli/swarm-it && python3 -B ~/.claude/skills/swarm-it/scripts/swarm_it.py quickstart",
+    clone: "git clone --depth 1 https://github.com/B1lli/swarm-it.git && python3 -B swarm-it/skills/swarm-it/scripts/swarm_it.py quickstart"
+  };
+  var tabNpx = el("tab-npx");
+  var tabClone = el("tab-clone");
+  var scanCmd = el("scan-cmd");
+  var copyBtn = el("copy-btn");
+
+  function setTab(which) {
+    tabNpx.classList.toggle("active", which === "npx");
+    tabClone.classList.toggle("active", which === "clone");
+    scanCmd.textContent = cmds[which];
+    copyBtn.textContent = "Copy";
+    copyBtn.classList.remove("copied");
+  }
+  tabNpx.addEventListener("click", function () { setTab("npx"); });
+  tabClone.addEventListener("click", function () { setTab("clone"); });
+
+  copyBtn.addEventListener("click", function () {
+    var txt = scanCmd.textContent || "";
+    function markCopied() {
+      copyBtn.textContent = "Copied!";
+      copyBtn.classList.add("copied");
+      setTimeout(function () {
+        copyBtn.textContent = "Copy";
+        copyBtn.classList.remove("copied");
+      }, 1800);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(markCopied, function () { fallbackCopy(txt, markCopied); });
+    } else {
+      fallbackCopy(txt, markCopied);
+    }
+  });
+  function fallbackCopy(txt, done) {
+    var ta = document.createElement("textarea");
+    ta.value = txt;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); } catch (e) {}
+    document.body.removeChild(ta);
+    done();
+  }
+})();
+</script>
 </body>
 </html>

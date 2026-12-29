@@ -600,16 +600,19 @@ def annotate_plan(
 
     hc = plan.get("host_capacity") or {}
     sm = plan.get("summary") or {}
+    deferred_host = [it["task"] for it in items if it["kind"] == "host_capacity_deferred"]
     throttle_note: Optional[str] = None
-    if hc.get("pressure_level") in ("high", "critical") and int(sm.get("p0_burst", 0)) == 0:
+    if deferred_host:
+        pressure = str(hc.get("pressure_level") or "unknown")
         remote_ok = sum(
             1 for r in rows
             if raw_by_id.get(str(r["id"]), r).get("read_only") or r.get("workload_class") == "remote_offload"
         )
-        throttle_note = (
-            f"Host pressure '{hc['pressure_level']}' gated local P0-BURST to 0; "
-            f"{remote_ok}/{len(rows)} tasks are read-only/remote-offload eligible."
-        )
+        if int(sm.get("p0_burst", 0)) == 0 and pressure in ("high", "critical"):
+            lead = f"Host pressure '{pressure}' gated local P0-BURST to 0 ({len(deferred_host)} deferred)"
+        else:
+            lead = f"Host capacity deferred {len(deferred_host)}/{len(rows)} tasks (pressure '{pressure}')"
+        throttle_note = f"{lead}; {remote_ok}/{len(rows)} tasks are read-only/remote-offload eligible."
 
     plan["schedule_metrics"] = {
         "sequential_p90_min": seq_ms,

@@ -215,6 +215,49 @@ class TestParallelAudit(unittest.TestCase):
         self.assertIsNotNone(note)
         self.assertIn("1/2 tasks", note)
 
+    def test_host_throttle_note_requires_deferral_evidence(self) -> None:
+        task = {
+            "id": "edit", "tier": "T3", "category": "code_edit", "ev": 6.0,
+            "p50_min": 3.0, "p90_min": 8.0, "write_scope": ["src/a.py"], "gates_mounted": True,
+        }
+        # Exact 4-row matrix: (avail_ram_gb, max_burst_tasks, expected_p0, expect_note)
+        cases = (
+            (4.0, None, 1, False),
+            (4.0, 0, 0, False),
+            (3.0, None, 0, True),
+            (12.0, 0, 0, False),
+        )
+        for ram, limit, exp_p0, exp_note in cases:
+            cap = si.compute_machine_capacity(
+                cpu_cores=8, load_1m=0.0, load_5m=0.0, load_15m=0.0,
+                total_ram_gb=16.0, avail_ram_gb=ram, swap_used_gb=0.0, disk_free_gb=100.0,
+            )
+            plan = si.run_plan(
+                [dict(task)], capacity=cap, mode="speed", endless_quota=True, max_burst_tasks=limit,
+            )
+            self.assertEqual(plan["summary"]["p0_burst"], exp_p0, (ram, limit))
+            note = plan["bottlenecks"]["host_throttle_note"]
+            if exp_note:
+                self.assertIsNotNone(note, (ram, limit))
+                self.assertIn("deferred", note)
+            else:
+                self.assertIsNone(note, (ram, limit, note))
+
+        # Moderate/healthy pressure with real host deferral still reports evidence-backed note
+        cap_mod = si.compute_machine_capacity(
+            cpu_cores=8, load_1m=0.0, load_5m=0.0, load_15m=0.0,
+            total_ram_gb=16.0, avail_ram_gb=5.0, swap_used_gb=0.0, disk_free_gb=100.0,
+        )
+        heavy = {
+            "id": "build", "tier": "T3", "workload_class": "heavy_build", "ev": 6.0,
+            "p50_min": 5.0, "p90_min": 12.0, "write_scope": ["src/b.py"], "gates_mounted": True,
+        }
+        plan_mod = si.run_plan([dict(task), heavy], capacity=cap_mod, mode="speed", endless_quota=True)
+        self.assertEqual(plan_mod["summary"]["p0_burst"], 1)
+        note_mod = plan_mod["bottlenecks"]["host_throttle_note"]
+        self.assertIsNotNone(note_mod)
+        self.assertIn("deferred 1/2 tasks", note_mod)
+
 
 def _git_init_commit(root: pathlib.Path, files: dict[str, str], msg: str) -> None:
     for rel, content in files.items():
